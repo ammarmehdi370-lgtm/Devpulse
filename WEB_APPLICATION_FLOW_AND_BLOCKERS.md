@@ -5,11 +5,15 @@
 This guide maps the web application from browser entry through frontend services,
 backend APIs, and persistence, and records the known flow blockers.
 
-**Current state: hybrid, not browser-only.** The web app contains browser-local
-services (PGlite, IndexedDB, and file storage), while important flows still use
-the Express API, PostgreSQL/Prisma, Redis, Docker, and Socket.IO. These stores
-and services are not one automatically synchronized system. A screen being
-present in the UI does not by itself mean its production integration is complete.
+**Current state (reviewed 2026-11-10): hybrid, not browser-only.** Unless
+`NEXT_PUBLIC_DATA_MODE=local` is set, the app uses the Express API for the main
+repositories and editor flows. Browser services can initialize for local/demo
+features or hooks that request them. Local mode uses
+PGlite, IndexedDB, and browser file storage; server-backed flows use
+PostgreSQL/Prisma, Redis, and optional Docker, object storage, AI, and Socket.IO
+services. These stores are not automatically synchronized. A screen being
+present in the UI does not by itself mean its production integration is
+complete.
 
 The findings below are based on source and repository documentation. They are
 not a claim that every service or integration was run and verified. See
@@ -97,10 +101,9 @@ route for production data.
 2. The root screen switches between login, theme selection, and product screens
    using frontend state. Most screens are selected within the root page rather
    than through a distinct URL route.
-3. Browser-dependent features initialize their browser services when their
-   hooks/components request them. That may open PGlite, apply browser SQL
-   migrations, seed demo data, initialize state/file storage, and set up
-   same-origin realtime.
+3. `AppProvider` initializes browser services, including PGlite/browser SQL
+   migrations, demo seeding, state/file storage, and same-origin realtime.
+   Additional browser-service hooks use a separate service initializer.
 4. Features that still use server data separately call the API and handle their
    own loading, error, and fallback states.
 
@@ -128,10 +131,12 @@ are ready. See [Frontend implementation](apps/web/app/page.tsx),
 
 **Development path**
 
-Development login calls the API's development-only auth route, which returns a
-signed access token and sets the refresh cookie. The browser uses the returned
-server user as its profile; it does not mint a client token. The route is not
-registered in production.
+In development, the login UI calls `POST /api/auth/magic-link`. The API returns
+a development verification link/token instead of sending email; following the
+link calls `POST /api/auth/magic-link/verify`, which returns a signed access
+token and sets the refresh cookie. The browser uses the API-issued token; it
+does not mint a client token. Production mode sends the link through the
+configured email provider.
 
 Magic-link verification sets the returned API access token before loading the
 canonical profile from `/v1/me`. The app's `login()` action only updates profile
@@ -167,15 +172,17 @@ considered feature-by-feature. Relevant implementation includes
 | Editor | Browser-local and API-backed project/file paths | Persistence depends on which project/file path was selected |
 | Deployments/environment | API-backed data in some flows; release action may be simulated | UI state does not guarantee a real release pipeline or billing integration |
 | Team Chat | Browser database and same-origin broadcasts; optional Socket.IO path | Local messages and server collaboration are separate paths |
-| AI Studio | Calls `/api/ai/chat` from the browser | No matching Next.js route is present; the API exposes `/v1/ai/chat`, so the request does not reach the implemented API AI handler |
+| AI Studio | Uses the shared streaming hook and authenticated `POST /v1/ai/chat` API route | The visible conversation is component state; it does not load or persist conversation history through the editor's conversation endpoints |
 | Remote Control | Optional Socket.IO collaboration flow | Current client uses a demo workspace identity rather than the selected workspace |
 | Plans and other product screens | UI state/presentation | Subscription/payment behavior needs a real billing integration |
 
 ### 4. Editor and file persistence
 
 1. The editor selects or discovers a project and obtains file metadata/content.
-   Depending on the path, it can use a browser-local project or call project
-   and file endpoints in the API.
+   It first checks browser-local PGlite for the requested project; with no
+   project ID, it can select the first local project before trying the API.
+   When no matching local project exists, it lists/creates a server project and
+   loads the file tree and file contents through API requests.
 2. Monaco edits the active file. Local/imported/new files can remain browser
    state; API-backed files are saved through the server.
 3. The API validates the request, persists the file and version/revision using
@@ -183,6 +190,11 @@ considered feature-by-feature. Relevant implementation includes
    errors/conflicts, and session restoration.
 4. Browser-backed saves write to PGlite and browser file storage instead; they
    do not automatically become PostgreSQL records.
+
+Server-backed file PATCH requests include `expectedVersion`; the API applies an
+optimistic version check in a transaction, increments the version, and creates
+a revision. A stale version returns `409`, so the UI must resolve the conflict
+instead of assuming the write succeeded.
 
 Relevant implementation: [EditorWorkbench](apps/web/app/components/EditorWorkbench.tsx),
 [editor data flow](apps/web/app/context/AppContext.tsx),
@@ -225,12 +237,17 @@ uses the API-to-AI-service route.
 
 **AI Studio**
 
-AI Studio currently calls the relative URL `/api/ai/chat`; there is no
-`apps/web/app/api/` route in this workspace, and the Express AI endpoint is
-`/v1/ai/chat`. Unless an external rewrite/proxy is configured, this request
-does not reach the API handler used by Editor AI. Its prompt also includes
-hard-coded sample project/file/branch context, and the initial conversation is
-demo content rather than a loaded server conversation.
+AI Studio and the editor both use `useAiStream`, which sends authenticated
+server-sent-event requests to the configured API's `/v1/ai/chat` endpoint. The
+API checks the user's AI usage and proxies to the separate AI service at
+`/v1/chat`, forwarding `X-Internal-Key` when `AI_INTERNAL_KEY` is configured.
+The AI service requires that internal key for its `/v1` routes; its health
+route is public. The AI service then calls Anthropic using its server-side key.
+
+AI Studio currently keeps its messages in component state and does not fetch or
+save the editor's persisted AI conversations. It also does not pass editor
+context in its chat payload. A browser refresh therefore loses that Studio
+conversation, even though editor AI conversation endpoints are available.
 
 Relevant implementation: [EditorWorkbench](apps/web/app/components/EditorWorkbench.tsx),
 [FullScreenAiPage](apps/web/app/components/FullScreenAiPage.tsx),
@@ -286,9 +303,10 @@ does not imply that every deployment is currently failing.
 | Issue | Impact | Evidence / next step |
 |---|---|---|
 | Browser-local and API-backed data paths are mixed | A browser-local write is not persisted to PostgreSQL and will not appear automatically on another device or API consumer. | Choose the source of truth per feature and implement explicit migration/synchronization if required. See [AppContext](apps/web/app/context/AppContext.tsx) and [browser services](apps/web/src/lib/services.ts). |
+| Local-mode editor can mix API projects with local saves | `AppProvider` initializes its `services` only in local data mode. In that mode, `loadEditorProject` can fall back to the API for a requested server project, but `saveFileContent` then routes any existing file through `saveEditorPreview` because local services exist. The helper requires that project ID in PGlite and fails if it is absent. This is specific to local mode opening an API-origin project; the Playwright setup defaults to API mode. | Route API-origin files through `PATCH /v1/files/:fileId`; reserve `saveEditorPreview` for browser-local files. Add coverage for local mode opening an API project. See [AppContext](apps/web/app/context/AppContext.tsx), [editor preview saver](apps/web/app/services/editorMocks.ts), and [Playwright project fixture](apps/web/tests/editor/fixtures/project.ts). |
 | Client-generated and persisted access tokens could override API credentials | **Resolved in the current worktree.** Access tokens now live in one in-memory store, and authenticated requests refresh/retry once before expiring the session. | Vitest covers in-memory storage, verified-token reuse, refresh/retry, and logout; Playwright covers development login to an authorized project request. See [auth store](apps/web/src/lib/auth-store.ts) and [auth tests](apps/web/src/lib/auth-store.test.ts). |
 | Development and magic-link login could replace valid API credentials | **Resolved in the current worktree.** Development login consumes the API-issued JWT; magic-link verification installs the returned token before `/v1/me`; profile login does not mint tokens. | See [login UI](apps/web/app/components/LoginPage.tsx), [verification UI](apps/web/app/auth/verify/page.tsx), and [API auth routes](apps/api/src/routes/auth.ts). |
-| AI Studio endpoint differs from the editor/API endpoint | AI Studio calls `/api/ai/chat`, while the Express handler is `/v1/ai/chat`; without an external rewrite the request does not reach the AI service. | Align AI Studio with the intended API or Worker route and test streaming end-to-end. See [FullScreenAiPage](apps/web/app/components/FullScreenAiPage.tsx) and [API AI handlers](apps/api/src/index.ts). |
+| AI Studio conversation is not persisted or restored | AI replies use the authenticated streaming API, but the Studio conversation is only held in component state and editor context is not included in its request. Refreshing loses the conversation and the editor's saved conversation history is not shown there. | Connect Studio to the existing conversation/message APIs and include appropriate editor context when available. See [FullScreenAiPage](apps/web/app/components/FullScreenAiPage.tsx), [AI stream hook](apps/web/src/hooks/useAiStream.ts), and [API AI handlers](apps/api/src/index.ts). |
 | Some UI actions are simulations or placeholders | A successful UI state can be mistaken for real deployment/provisioning/billing behavior. | Label demo behavior clearly and connect actions to provisioner/provider APIs before claiming production support. See [AppContext](apps/web/app/context/AppContext.tsx) and the unavailable feature handling in [page.tsx](apps/web/app/page.tsx). |
 | Root navigation is mostly frontend state, not deep-linked routes | Refreshing or sharing a URL may not restore the selected product screen. | Define URL routes/deep-link behavior if direct navigation and refresh restoration are required. See [page.tsx](apps/web/app/page.tsx). |
 
@@ -299,7 +317,7 @@ does not imply that every deployment is currently failing.
 | API requires server infrastructure/configuration | API startup depends on database connectivity and configured JWT material; OAuth/email/AI features additionally need provider configuration. | Provide and verify environment values, database, Redis/storage where needed, and signing keys before starting the API. See [API startup](apps/api/src/index.ts) and [environment validation](apps/api/src/lib/env.ts). |
 | API authentication is in place, but workspace authorization is incomplete on some product routes | All `/v1` routes pass through the bearer-token gate except the explicit public allow-list; project/file routes and execution perform membership or ownership checks. However, the current devbox, deployment, and environment-variable handlers include unscoped reads or mutations and do not consistently verify membership in the target project's workspace. | Scope every query/mutation to the authenticated user's workspace/project and require the appropriate membership/role before returning or changing records. Add cross-workspace API tests. See [API authorization middleware](apps/api/src/middleware/auth.ts), [API routes](apps/api/src/index.ts), and [authorization tests](apps/api/src/authorization.test.ts). |
 | Socket.IO accepts workspace identity without apparent credential verification | The server lets a client join a workspace room and submit presence/code/cursor events without verifying its access token or workspace membership. API bearer authentication does not protect Socket.IO connections. | Authenticate the socket handshake and authorize workspace joins and every event against the authenticated user. See [Socket.IO server](apps/socket/src/index.ts) and [Socket.IO client](apps/web/src/lib/socket-client.ts). |
-| Legacy AI service is reachable through a separate route from the authenticated API and Worker | The editor's API proxy checks the user session and usage before forwarding to `apps/ai`; the standalone AI `/v1/chat` handler has no visible request-auth middleware. The Worker independently validates an RS256 token and origin, but is not the Editor AI route. | Keep the legacy AI service private to trusted service traffic or select one protected proxy path and use it consistently. See [legacy AI service](apps/ai/src/index.ts), [API AI handlers](apps/api/src/index.ts), and [AI Worker](apps/ai-worker/src/index.ts). |
+| AI has multiple proxy implementations and requires matching service secrets | The editor and Studio use the authenticated Express API, which checks user usage and forwards to `apps/ai`. The AI service protects `/v1` endpoints with `X-Internal-Key`; the separate Cloudflare Worker has its own token/origin checks and is not the web app's current path. A missing or mismatched internal key blocks API-to-AI calls; a missing Anthropic key leaves generation unconfigured. | Keep the AI service private to trusted callers, configure matching `AI_INTERNAL_KEY` values and the provider key, and select/document one supported proxy path. See [legacy AI service](apps/ai/src/index.ts), [API AI handlers](apps/api/src/index.ts), and [AI Worker](apps/ai-worker/src/index.ts). |
 | Production integrations need owner-provided secrets and configuration | OAuth, magic-link email, and AI provider calls cannot complete against real providers without their credentials, registered callback URLs, sender setup, and account access. | Configure secrets in the deployment secret store and verify each provider flow; do not put secret keys in browser-exposed variables. |
 | Devbox, deployment, and environment-variable APIs persist records but are not provisioning/deployment integrations | Devbox handlers generate placeholder URL/port values and change database status; deployment handlers create placeholder release records rather than invoking a build/deploy pipeline. Environment-variable values are stored in the application database, not a deployment secret manager. | Integrate a real provisioner/deployment platform and secret manager, protect values at rest and in responses, and report asynchronous job status/errors from those providers. Do not equate a created record with a running environment or completed release. See [product API handlers](apps/api/src/index.ts) and [Prisma schema](packages/database/prisma/schema.prisma). |
 | Code execution requires operational infrastructure | Editor execution uses the API, Redis rate-limit/cache behavior, and a Docker runtime. Without those dependencies it cannot execute code; API health alone does not establish that the sandbox is usable. | Deploy and health-check the runner and dependencies, retain per-user/file authorization and limits, and exercise the real execution path in staging. See execution handlers in [apps/api/src/index.ts]. |
@@ -311,7 +329,7 @@ does not imply that every deployment is currently failing.
 | Duplicate project-column migrations | **Resolved in the current worktree.** The two same-timestamp migrations were replaced with one uniquely timestamped migration that adds each `Project` column once using `IF NOT EXISTS`. Fresh deploy, migration status, schema diff, and Prisma validation passed against throwaway PostgreSQL. | Retained migration: [20260928120100_add_project_template_and_privacy](packages/database/prisma/migrations/20260928120100_add_project_template_and_privacy/migration.sql). PR verification is in [.github/workflows/db.yml](.github/workflows/db.yml). |
 | OAuth primary-key constraint name differed from Prisma schema | **Resolved in the current worktree.** The schema diff on the fresh database detected the old constraint name after the table rename; a guarded forward migration now aligns it without rewriting prior migration history. | See [20261030000000_rename_oauth_accounts_primary_key](packages/database/prisma/migrations/20261030000000_rename_oauth_accounts_primary_key/migration.sql). |
 | Prisma and browser schema/migrations are independent | Migration success in one store does not migrate or synchronize the other. The browser schema also lacks some server-side feature tables. | Establish the authoritative schema for each supported mode and document/implement any required import or sync contract. See [Prisma schema](packages/database/prisma/schema.prisma), [browser schema](apps/web/src/lib/db/schema.ts), and [browser migrations](apps/web/src/lib/db.ts). |
-| Browser service ownership is split across parallel implementations | The main app context and several screens use `src/lib/services.ts`; the `useBrowserServices` hooks use `src/lib/browser-services.ts`; `src/services/index.ts` defines another overlapping service set. These can initialize overlapping DB/storage/realtime/auth state and leave hooks and screens observing different service instances or lifecycles. | Select one service entry point, migrate its consumers, and remove or clearly isolate unused alternatives. Verify app startup, retry/cleanup, auth, files, chat, and AI through the selected provider. See [main browser services](apps/web/src/lib/services.ts), [hook browser services](apps/web/src/lib/browser-services.ts), [service module](apps/web/src/services/index.ts), and [AppContext](apps/web/app/context/AppContext.tsx). |
+| Browser service ownership is split across parallel implementations | The main app context uses `src/lib/services.ts`; hooks using `useBrowserServices` use `src/lib/browser-services.ts`; `src/services/index.ts` defines another overlapping service set. These implementations create separate singleton lifecycles over browser DB/storage/realtime and can leave consumers observing different service state. | Select one service entry point, migrate its consumers, and remove or clearly isolate unused alternatives. Verify app startup, retry/cleanup, auth, files, chat, and AI through the selected provider. See [main browser services](apps/web/src/lib/services.ts), [hook browser services](apps/web/src/lib/browser-services.ts), [service module](apps/web/src/services/index.ts), and [AppContext](apps/web/app/context/AppContext.tsx). |
 | Browser persistence is origin/profile-local | Data is not automatically backed up, shared between users, or available on another device. Browser storage can also be cleared by the user/browser. | Provide export/backup and/or a server sync path if data durability and multi-device access are product requirements. |
 | Full database-backed feature integration is not established by migration checks | The new CI job verifies fresh migration deployment and schema parity, but does not exercise every API persistence flow. | Add feature-level database integration coverage where required; keep [.github/workflows/db.yml](.github/workflows/db.yml) as the migration/schema check. |
 
@@ -321,6 +339,21 @@ does not imply that every deployment is currently failing.
   database-backed API workflows depend on PostgreSQL; other flows depend on
   Redis, MinIO, Docker, Socket.IO, or AI as applicable. A web-only startup does
   not imply these dependencies are available.
+- **CI gates do not configure repository branch protection:** the PR workflow
+  runs for pull requests, but whether its result is a required merge check is a
+  repository settings decision. Configure branch protection/rulesets to require
+  the validation checks before claiming failed migrations, type errors, or
+  integration smoke failures block merges.
+- **Browser E2E coverage is narrower than the full feature surface:** the
+  stable Playwright suite contains three tests and runs in the E2E workflow on
+  main pushes and pull requests targeting `main`; the PR validation workflow
+  separately runs typecheck, unit tests, migration deployment, API smoke, and
+  build. The AI browser test stubs the stream, so it verifies UI stream handling,
+  not the real Anthropic/provider path.
+- **Web lint is intentionally scoped:** the PR lint step covers non-web
+  packages and the changed web tests/fixtures, not every existing web component.
+  Full web lint currently reports pre-existing errors in untouched source files;
+  that debt remains outside this CI gate.
 - **Conflicting setup paths:** repository docs describe both browser-local
   development and the legacy Docker/service stack. Use the instructions for the
   specific flow being tested; keep the root scripts, setup docs, and deployment
@@ -328,12 +361,13 @@ does not imply that every deployment is currently failing.
 - **Email/OAuth/AI are externally gated:** real delivery/provider exchanges
   require valid secrets and provider-side setup. Demo/dev responses are not
   proof of production integration.
-- **End-to-end integration remains unverified here:** the database migrations
-  were applied successfully to a fresh throwaway PostgreSQL database, but
-  external providers and browser/API E2E flows were not exercised. Historical
-  E2E notes describe environment blockers; re-run the current test suite when
-  the local services and browser runtime are ready. See
-  [Playwright editor report](PLAYWRIGHT_EDITOR_E2E_REPORT.md) and
+- **Provider and browser-runtime verification is incomplete:** local workspace
+  typecheck, unit tests, configured lint, web build, and the service smoke were
+  verified. Playwright discovery reports exactly three tests, but a local
+  browser run was blocked by an already-running non-test API on port 4000.
+  Provider-backed OAuth/email/Anthropic calls were not verified with real
+  credentials. The PR and E2E workflows should provide clean-runner validation.
+  See [Playwright editor report](PLAYWRIGHT_EDITOR_E2E_REPORT.md) and
   [troubleshooting guide](TROUBLESHOOTING.md).
 
 ## Suggested order to unblock the end-to-end flow
@@ -358,13 +392,34 @@ does not imply that every deployment is currently failing.
 
 ## Validation limits
 
-This guide is based on source inspection. The migration fixes were tested by
-deploying all migrations to a fresh throwaway PostgreSQL 15 database, checking
-migration status, confirming `prisma migrate diff --exit-code` reported no
-differences, and validating the Prisma schema. The web/API test suites and
-external provider flows were not run for this database change. Findings that
-depend on runtime configuration or infrastructure remain setup or verification
-requirements, not assertions that every deployment is currently down.
+This guide is based on source inspection and local validation recorded for the
+current worktree. `pnpm test`, `pnpm typecheck:stack`, configured lint checks,
+`pnpm build`, and `pnpm smoke` passed; the smoke was run against temporary local
+API/socket/AI services. Prisma migrations deployed successfully and no pending
+migrations remained. `pnpm --filter @devpulse/web exec playwright test --list`
+confirmed three browser tests, but a local browser run was blocked by an
+already-running non-test API on port 4000. Real OAuth, email, and Anthropic
+provider exchanges were not exercised. Runtime findings therefore distinguish
+source-confirmed gaps from external setup and verification requirements.
+
+## CI flow and coverage
+
+The current pull-request gate in [.github/workflows/pr.yml](.github/workflows/pr.yml)
+runs frozen dependency installation, Prisma client generation, configured lint,
+workspace typecheck, unit tests, Prisma migration deployment, the API/socket/AI
+service smoke, and the web production build. The independent database workflow
+also checks a fresh migration deploy, migration status, seed idempotency,
+schema parity, and Prisma validation. The Playwright workflow in
+[.github/workflows/e2e.yml](.github/workflows/e2e.yml) installs Chromium through
+`pnpm setup:e2e` and runs the three stable browser tests on main pushes and PRs
+targeting main.
+
+The service smoke checks API, Socket.IO, and AI health; performs development
+login; lists/creates a project; creates and updates a file; checks the version
+increment and stale-version `409`; and calls AI chat, accepting an explicit
+unconfigured result. It does not substitute for provider-backed AI testing or
+the browser E2E suite. Branch protection must require the relevant workflow
+checks for them to be merge blockers.
 
 ## Related documentation
 
@@ -373,3 +428,5 @@ requirements, not assertions that every deployment is currently down.
 - [Development guide](DEVELOPMENT.md) — local workflows and configuration.
 - [Integration status](INTEGRATION_STATUS.md) — email and AI integration setup/status.
 - [Troubleshooting guide](TROUBLESHOOTING.md) — local infrastructure recovery.
+- [PR validation workflow](.github/workflows/pr.yml) — migration and service smoke gate.
+- [Playwright workflow](.github/workflows/e2e.yml) — Chromium setup and browser gate.
