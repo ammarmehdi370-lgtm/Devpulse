@@ -1,0 +1,90 @@
+name: PR validation
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  DATABASE_URL: postgresql://devpulse:devpulse@localhost:5432/devpulse?schema=public
+  DIRECT_DATABASE_URL: postgresql://devpulse:devpulse@localhost:5432/devpulse?schema=public
+  REDIS_URL: redis://localhost:6379
+  SESSION_SECRET: ci-pr-validation-session-secret
+  JWT_PRIVATE_KEY_PATH: ${{ runner.temp }}/devpulse-jwt-private.pem
+  JWT_PUBLIC_KEY_PATH: ${{ runner.temp }}/devpulse-jwt-public.pem
+  APP_URL: http://localhost:3000
+  FRONTEND_URL: http://localhost:3000
+  AI_URL: http://localhost:4002
+  AI_INTERNAL_KEY: ci-pr-validation-internal-key
+
+jobs:
+  validate:
+    name: Validate PR
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: devpulse
+          POSTGRES_PASSWORD: devpulse
+          POSTGRES_DB: devpulse
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U devpulse -d devpulse"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Generate Prisma client
+        run: pnpm --filter @devpulse/database generate
+      - name: Lint
+        run: |
+          pnpm exec turbo run lint --filter='!@devpulse/web'
+          pnpm --filter @devpulse/web exec eslint \
+            tests/smoke.spec.ts \
+            tests/editor/fixtures/auth.ts \
+            tests/editor/fixtures/editor.ts \
+            tests/editor/fixtures/project.ts
+      - name: Typecheck
+        run: pnpm typecheck:stack
+      - name: Unit tests
+        run: pnpm test
+      - name: API integration
+        run: |
+          set -euo pipefail
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$JWT_PRIVATE_KEY_PATH"
+          openssl pkey -in "$JWT_PRIVATE_KEY_PATH" -pubout -out "$JWT_PUBLIC_KEY_PATH"
+          pnpm --filter @devpulse/database exec prisma migrate deploy
+
+          NODE_ENV=development pnpm --filter @devpulse/ai dev > "$RUNNER_TEMP/ai.log" 2>&1 &
+          ai_pid=$!
+          pnpm --filter @devpulse/socket dev > "$RUNNER_TEMP/socket.log" 2>&1 &
+          socket_pid=$!
+          NODE_ENV=test API_START_SERVER=true pnpm --filter @devpulse/api dev > "$RUNNER_TEMP/api.log" 2>&1 &
+          api_pid=$!
+          trap 'kill "$api_pid" "$socket_pid" "$ai_pid" 2>/dev/null || true' EXIT
+
+          pnpm smoke
+      - name: Build
+        run: pnpm build

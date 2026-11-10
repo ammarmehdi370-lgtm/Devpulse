@@ -215,7 +215,7 @@ app.get("/v1/me", async (request, response, next) => {
   }
 });
 
-app.get("/v1/auth/:provider/start", async (request, response, next) => {
+app.get("/v1/auth/:provider/start", async (request, response) => {
   const provider = request.params.provider;
   const callback = `${process.env.API_URL ?? `http://localhost:${port}`}/v1/auth/${provider}/callback`;
   if (provider === "github" && process.env.GITHUB_CLIENT_ID)

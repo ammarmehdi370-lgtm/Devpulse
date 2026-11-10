@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
 
 const apiURL = process.env.PLAYWRIGHT_API_URL ?? "http://localhost:4000";
@@ -30,11 +31,14 @@ export interface CreateTestProjectOptions {
 export async function createTestProject(
   page: Page,
   options: CreateTestProjectOptions | SeedFile[] = {},
+  accessToken?: string,
 ): Promise<TestProject> {
   const projectOptions = Array.isArray(options) ? { files: options } : options;
-  const name = projectOptions.name ?? `e2e-test-${Date.now()}`;
+  const name = projectOptions.name ?? `e2e-test-${randomUUID()}`;
+  const headers = accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined;
   const projectResponse = await page.request.post(`${apiURL}/v1/projects`, {
     data: { name, template: "blank" },
+    headers,
   });
   const projectBody = (await projectResponse.json()) as {
     id?: string;
@@ -64,6 +68,7 @@ export async function createTestProject(
       `${apiURL}/v1/projects/${projectId}/files`,
       {
         data: { ...file, path },
+        headers,
       },
     );
     const fileBody = (await fileResponse.json()) as {

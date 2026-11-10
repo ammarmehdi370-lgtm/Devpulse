@@ -20,6 +20,7 @@ export default defineConfig({
     ],
     exclude: [
       "**/node_modules/**",
+      "tests/**",
       "**/tests/**",
       "**/*.e2e.spec.ts",
       "**/*.e2e.spec.tsx",

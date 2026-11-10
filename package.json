@@ -26,6 +26,7 @@
     "test:e2e:ui": "pnpm --filter @devpulse/web test:e2e:ui",
     "test:e2e:headed": "pnpm --filter @devpulse/web test:e2e:headed",
     "test:e2e:editor": "pnpm --filter @devpulse/web test:e2e:editor",
+    "smoke": "node scripts/smoke.mjs",
     "lint": "pnpm --filter @devpulse/web lint && pnpm --filter @devpulse/web typecheck",
     "lint:stack": "turbo lint",
     "typecheck": "pnpm --filter @devpulse/web typecheck",

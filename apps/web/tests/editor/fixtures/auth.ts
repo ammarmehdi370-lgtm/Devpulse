@@ -1,25 +1,32 @@
 import { expect, type Page } from "@playwright/test";
 
-const apiURL = process.env.PLAYWRIGHT_API_URL ?? "http://localhost:4000";
-
 export async function loginAsDev(
   page: Page,
   email = "demo@devpulse.local",
-): Promise<void> {
-  const developmentPath = ["dev", "bypass"].join("-");
-  const bypassResponse = await page.goto(
-    `${apiURL}/api/auth/${developmentPath}?email=${encodeURIComponent(email)}`,
-    { waitUntil: "domcontentloaded" },
-  );
-  expect(bypassResponse?.ok(), "development bypass authentication").toBeTruthy();
-
+): Promise<string> {
   await page.goto("/");
-  const continueButton = page.getByRole("button", {
-    name: "Continue to Repositories",
+  await page.locator('input[type="email"]').fill(email);
+  await page.getByRole("button", { name: "Send Magic Link" }).click();
+  await expect(page.getByRole("link", { name: "Sign in now" })).toBeVisible();
+
+  let accessToken: string | undefined;
+  const verification = page.waitForResponse(async (response) => {
+    if (
+      new URL(response.url()).pathname !== "/api/auth/magic-link/verify"
+      || response.request().method() !== "POST"
+    ) return false;
+    const body = await response.json() as { accessToken?: string };
+    accessToken = body.accessToken;
+    return true;
   });
-  await expect(continueButton).toBeVisible();
-  await continueButton.click();
-  await expect(
-    page.getByRole("button", { name: "Editor", exact: true }).first(),
-  ).toBeVisible();
+  await page.getByRole("link", { name: "Sign in now" }).click();
+  await verification;
+  expect(accessToken, "development login access token").toBeTruthy();
+
+  const continueButton = page.getByRole("button", { name: "Continue to Repositories" });
+  const editorButton = page.getByRole("button", { name: "Editor", exact: true }).first();
+  await expect(continueButton.or(editorButton)).toBeVisible();
+  if (await continueButton.isVisible()) await continueButton.click();
+  await expect(editorButton).toBeVisible();
+  return accessToken!;
 }

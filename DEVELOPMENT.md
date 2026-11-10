@@ -751,11 +751,19 @@ bash scripts/verify-e2e-ready.sh
 Local runs use one worker by default to avoid overwhelming the Next.js
 development server; pass `--workers=N` to override it.
 
-Run one headed smoke test, then the editor suite:
+The stable Playwright smoke suite covers login and repositories, saved editor
+content after reload, and the AI streamed-response state. CI installs Chromium
+and runs these three tests on the main branch:
 
 ```bash
-pnpm --dir apps/web exec playwright test tests/editor/loading-states.spec.ts --grep "project loading skeleton" --headed --timeout 30000
-pnpm --filter @devpulse/web test:e2e:editor
+pnpm --filter @devpulse/web test:e2e
+```
+
+The API service smoke flow checks API, socket, and AI health; development
+login; project listing; file versioning and stale-write rejection; and AI chat:
+
+```bash
+pnpm smoke
 ```
 
 The local Playwright reporter writes `apps/web/playwright-report`. Open the HTML

@@ -23,7 +23,7 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      - name: Install browsers and start services
+      - name: Install Chromium and start services
         run: pnpm setup:e2e
       - name: Run Playwright tests
         run: pnpm test:e2e

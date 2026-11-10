@@ -11,9 +11,10 @@ export async function startEditor(
   page: Page,
   files?: SeedFile[],
   beforeOpen?: (project: TestProject) => Promise<void>,
+  email?: string,
 ): Promise<TestProject> {
-  await loginAsDev(page);
-  const project = await createTestProject(page, files);
+  const accessToken = await loginAsDev(page, email);
+  const project = await createTestProject(page, files, accessToken);
   await openProjectInEditor(page, project, () => beforeOpen?.(project) ?? Promise.resolve());
   return project;
 }

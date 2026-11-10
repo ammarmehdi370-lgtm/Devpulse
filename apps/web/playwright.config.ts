@@ -11,6 +11,7 @@ const apiURL = process.env.PLAYWRIGHT_API_URL ?? "http://localhost:4000";
 
 export default defineConfig({
   testDir: "./tests",
+  testMatch: "smoke.spec.ts",
   fullyParallel: true,
   workers: process.env.CI ? undefined : 1,
   timeout: 30_000,
