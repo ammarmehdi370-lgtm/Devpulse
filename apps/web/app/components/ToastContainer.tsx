@@ -1,77 +1,57 @@
-"use client";
+'use client';
 
-import React from "react";
-import { CheckCircle2, Info, TriangleAlert, X, XCircle } from "lucide-react";
+import React from 'react';
+import { useApp } from '../context/AppContext';
+import { CheckCircle2, AlertCircle, AlertTriangle, Info, X } from 'lucide-react';
 
-export type ToastVariant = "success" | "error" | "warning" | "info";
+export const ToastContainer: React.FC = () => {
+  const { toasts, removeToast } = useApp();
 
-export interface ToastMessage {
-  id: string;
-  title?: string;
-  message: string;
-  variant: ToastVariant;
-  duration?: number;
-  action?: { label: string; onClick: () => void };
-}
+  if (!toasts || toasts.length === 0) return null;
 
-const TOAST_STYLES: Record<
-  ToastVariant,
-  { border: string; Icon: typeof Info }
-> = {
-  success: { border: "border-[var(--success)]", Icon: CheckCircle2 },
-  error: { border: "border-[var(--danger)]", Icon: XCircle },
-  warning: { border: "border-[var(--warning)]", Icon: TriangleAlert },
-  info: { border: "border-[var(--info)]", Icon: Info },
-};
+  const iconMap = {
+    success: <CheckCircle2 className="w-4 h-4 text-ide-success shrink-0" />,
+    error: <AlertCircle className="w-4 h-4 text-ide-danger shrink-0" />,
+    warning: <AlertTriangle className="w-4 h-4 text-ide-warning shrink-0" />,
+    info: <Info className="w-4 h-4 text-ide-info shrink-0" />
+  };
 
-export function ToastContainer({
-  toasts,
-  onDismiss,
-}: {
-  toasts: ToastMessage[];
-  onDismiss: (id: string) => void;
-}) {
+  const borderMap = {
+    success: 'border-[color-mix(in_srgb,var(--ide-color-success)_30%,transparent)] shadow-[0_0_16px_color-mix(in_srgb,var(--ide-color-success)_10%,transparent)]',
+    error: 'border-[color-mix(in_srgb,var(--ide-color-danger)_40%,transparent)] shadow-[0_0_16px_color-mix(in_srgb,var(--ide-color-danger)_10%,transparent)]',
+    warning: 'border-[color-mix(in_srgb,var(--ide-color-warning)_30%,transparent)] shadow-[0_0_16px_color-mix(in_srgb,var(--ide-color-warning)_10%,transparent)]',
+    info: 'border-[color-mix(in_srgb,var(--ide-color-info)_30%,transparent)] shadow-[0_0_16px_color-mix(in_srgb,var(--ide-color-info)_10%,transparent)]'
+  };
+
   return (
     <div
+      role="region"
       aria-label="Notifications"
-      aria-live="polite"
-      className="fixed right-4 top-4 z-50 space-y-2"
+      className="pointer-events-none fixed right-3 top-[4.5rem] z-[110] flex w-[min(24rem,calc(100vw-1.5rem))] flex-col gap-2 font-sans sm:right-5"
     >
-      {toasts.map((toast) => {
-        const { border, Icon } = TOAST_STYLES[toast.variant];
-        return (
-          <div
-            key={toast.id}
-            role={toast.variant === "error" ? "alert" : "status"}
-            className={`flex w-80 items-start gap-3 rounded-lg border-l-4 ${border} bg-[var(--surface-card)] p-3 text-[var(--text)] shadow-xl`}
-          >
-            <Icon aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
-            <div className="min-w-0 flex-1">
-              {toast.title && (
-                <p className="text-sm font-semibold">{toast.title}</p>
-              )}
-              <p className="text-sm text-[var(--muted)]">{toast.message}</p>
-              {toast.action && (
-                <button
-                  type="button"
-                  onClick={toast.action.onClick}
-                  className="mt-2 text-sm font-medium text-[var(--accent)] hover:underline"
-                >
-                  {toast.action.label}
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => onDismiss(toast.id)}
-              aria-label="Dismiss notification"
-              className="rounded p-1 text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--text)]"
-            >
-              <X aria-hidden="true" className="h-4 w-4" />
-            </button>
+      {toasts.slice(-3).map((toast) => (
+        <div
+          key={toast.id}
+          role="status"
+          aria-live="polite"
+          className={`pointer-events-auto flex min-w-0 items-start gap-3 rounded-xl border bg-ide-panel/95 p-3.5 text-xs shadow-xl backdrop-blur-xl transition-all duration-200 animate-in slide-in-from-top-2 fade-in motion-reduce:animate-none ${borderMap[toast.type]}`}
+        >
+          {iconMap[toast.type]}
+          <div className="flex-1 space-y-0.5">
+            <div className="font-semibold text-ide-text-strong tracking-tight">{toast.title}</div>
+            {toast.description && (
+              <div className="text-[11px] text-ide-text-soft leading-relaxed">{toast.description}</div>
+            )}
           </div>
-        );
-      })}
+          <button
+            onClick={() => removeToast(toast.id)}
+            aria-label="Dismiss notification"
+            className="p-1 rounded-lg text-ide-text-dim hover:text-ide-text-strong hover:bg-[color-mix(in_srgb,var(--ide-color-text-strong)_10%,transparent)] transition-colors shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      ))}
     </div>
   );
-}
+};

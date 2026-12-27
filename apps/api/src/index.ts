@@ -1,28 +1,8 @@
-﻿import "./lib/bootstrap.js";
-import { execFile } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
-import { extname } from "node:path";
+import "dotenv/config";
 import cors from "cors";
 import express from "express";
 import helmet from "helmet";
-import * as Minio from "minio";
-import jwt, { type SignOptions } from "jsonwebtoken";
 import pinoHttp from "pino-http";
-import { z } from "zod";
-import { db } from "@devpulse/database";
-import { authRouter, sessionMiddleware } from "./routes/auth.js";
-import { connectRedis, redis } from "./lib/redis.js";
-import { initKeys } from "./lib/jwt.js";
-import {
-  findFileForUser,
-  handleWorkspaceMembershipError,
-  loadFileForUser,
-  loadProjectForUser,
-  requireAuth,
-  WorkspaceMembershipError,
-  requireWorkspaceMember
-} from "./middleware/auth.js";
-import type { AiApplyRequest } from "./types/requests.js";
 
 const app: express.Express = express();
 const port = Number(process.env.PORT ?? 4000);
@@ -67,46 +47,27 @@ const filePathSchema = z
 const fileLanguageSchema = z.string().trim().min(1).max(32).optional();
 const fileContentSchema = z.string().max(2_000_000);
 
-app.use(
-  helmet({
-    crossOriginEmbedderPolicy: false,
-    crossOriginOpenerPolicy: false,
-  }),
-);
+app.use(helmet());
+const allowedOrigins = (process.env.APP_URL ?? "http://localhost:3000")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
 app.use(
   cors({
-    origin: (requestOrigin, callback) =>
-      callback(
-        null,
-        requestOrigin && requestOrigin === process.env.APP_URL
-          ? requestOrigin
-          : false,
-      ),
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin))
+        return callback(null, true);
+      return callback(new Error("Origin is not allowed by API CORS policy"));
+    },
     credentials: true,
-  })
+  }),
 );
-app.use(express.json({ limit: "5mb" }));
+app.use(express.json({ limit: "1mb" }));
 app.use(pinoHttp());
-app.use("/api/auth/github", sessionMiddleware);
-app.use("/api/auth/google", sessionMiddleware);
-app.use("/api/auth", authRouter);
-const healthHandler: express.RequestHandler = async (_request, response) => {
-  const [dbHealthy, redisHealthy, minioHealthy] = await Promise.all([
-    db.$queryRaw`SELECT 1`.then(
-      () => true,
-      () => false
-    ),
-    redis.isOpen
-      ? redis.ping().then(
-          () => true,
-          () => false
-        )
-      : Promise.resolve(false),
-    minio.bucketExists(objectBucket).then(
-      (exists) => exists,
-      () => false
-    )
-  ]);
+app.get("/health", (_request, response) =>
+  response.json({ status: "ok", service: "api" }),
+);
+app.get("/ready", (_request, response) => response.json({ status: "ready" }));
 
   return response.status(dbHealthy && redisHealthy ? 200 : 503).json({
     db: dbHealthy,

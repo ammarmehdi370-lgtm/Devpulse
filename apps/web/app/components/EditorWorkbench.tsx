@@ -1,2137 +1,5563 @@
 "use client";
 
+import React, {
+  useEffect,
+  useMemo,
+  useCallback,
+  useState,
+  useRef,
+} from "react";
 import dynamic from "next/dynamic";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Image from "next/image";
+import type { Monaco, OnMount } from "@monaco-editor/react";
+import { emmetCSS, emmetHTML, emmetJSX } from "emmet-monaco-es";
+import { useApp, EditorFile, type ThemeConfig } from "../context/AppContext";
+import { REACT_TYPE_DEFINITIONS } from "../editor/reactTypes";
+import { getSnippetsForLanguage } from "../editor/snippets";
 import {
-  Braces, Check, ChevronDown, ChevronRight, CircleAlert, CircleDot,
-  CircleX, Copy, File, FileCode, FilePlus, FileText, Folder,
-  FolderOpen, FolderPlus, Globe, GitBranch, Play, RefreshCw, Search,
-  Palette, Send, Settings2, Sparkles, Terminal, Trash2, X, Zap, AlertTriangle, History,
-  AlertCircle, LoaderCircle,
+  FolderTree,
+  FileCode,
+  FileText,
+  Play,
+  Sparkles,
+  Send,
+  Copy,
+  Check,
+  X,
+  Bot,
+  Terminal,
+  GitBranch,
+  RefreshCw,
+  Split,
+  Columns,
+  FolderPlus,
+  FilePlus,
+  Trash2,
+  Key,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
+  CornerDownLeft,
+  Folder,
+  File,
+  Code2,
+  FolderOpen,
+  ChevronRight,
+  Search,
+  SearchCode,
+  Command,
+  Settings2,
+  CircleHelp,
+  Pin,
+  Bell,
 } from "lucide-react";
-import { ApiRequestError, EditorFile, useApp } from "../context/AppContext";
-import ContributorGraph from "./ContributorGraph";
-import { authenticatedFetch as fetch } from "../lib/apiClient";
-import { getServices } from "../../src/lib/services";
-import type { RealtimeService } from "../../src/lib/realtime";
-import { AiStreamError, useAiStream } from "../../src/hooks/useAiStream";
-import { reconnectTerminalPreview } from "../services/editorMocks";
+import {
+  FriendlyHint,
+  HelpfulInfo,
+  friendlyAlert,
+  friendlyConfirm,
+} from "./FriendlyHelpers";
+import { FindController, FindResult } from "./FindController";
+import { TerminalPanel } from "./TerminalPanel";
+import { getAIInlineCompletion } from "../services/aiCompletion";
+import { runEditorPreview, sendAssistantPreview } from "../services/editorMocks";
+import { getLanguageServerCompletions } from "../services/languageServer";
+import { useHuddle } from "../context/HuddleContext";
+import {
+  formatShortcut,
+  getShortcut,
+  isTypingTarget,
+  matchesShortcut,
+  SHORTCUTS,
+} from "../editor/shortcuts";
+import { Button, Dropdown, IconButton, Kbd, Modal, Switch } from "./ide/Primitives";
 
-const MonacoEditor = dynamic(() => import("@monaco-editor/react"), { ssr: false });
-const DiffEditor = dynamic(() => import("@monaco-editor/react").then((module) => module.DiffEditor), { ssr: false });
-const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+type NativeEditorHandle =
+  | { kind: "directory"; handle: FileSystemDirectoryHandle }
+  | { kind: "file"; handle: FileSystemFileHandle };
 
-type SelectionSnapshot = { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number; selectedText: string };
-type AiCommand = "/fix" | "/explain" | "/test" | "/comment" | "/refactor" | "/optimize";
-type AIErrorCode = "AI_NOT_CONFIGURED" | "RATE_LIMITED" | "SERVICE_UNAVAILABLE" | "UNAUTHORIZED" | "UNKNOWN";
-type AiMessage = { id: string; role: "user" | "assistant"; text: string; streaming?: boolean; isError?: boolean; errorCode?: AIErrorCode; command?: AiCommand; fileId?: string; selection?: SelectionSnapshot };
-type AiConversationSummary = { id: string; title: string; fileId: string | null; messageCount: number; updatedAt: string; preview?: string };
-type AiDbMessage = { id: string; role: "USER" | "ASSISTANT"; content: string; command?: string | null; hasCode?: boolean; codeLanguage?: string | null; appliedToFileId?: string | null; createdAt: string };
-type OutputTab = "terminal" | "output" | "problems" | "history";
-type ExecutionOutput = { stdout: string; stderr: string; exitCode: number | null; durationMs: number; timedOut: boolean; error?: string; executionId?: string; runAt?: string };
-type ExecutionSummary = { id: string; language: string; exitCode: number | null; durationMs: number | null; timedOut: boolean; createdAt: string; stdoutPreview?: string; hasError: boolean };
-type ContextMenu = { x: number; y: number; file: EditorFile } | null;
-type CursorPosition = { lineNumber: number; column: number };
-type SessionCursorPosition = { line: number; col: number };
-type SessionState = { openFiles: EditorFile[]; activeFile?: EditorFile; scrollPositions: Record<string, number>; cursorPositions: Record<string, SessionCursorPosition> };
-type SessionResponse = { session: { openFileIds: string[]; activeFileId: string | null; scrollPositions?: Record<string, number> | null; cursorPositions?: Record<string, SessionCursorPosition> | null } | null };
-type EditorHandle = { trigger: (source: string, action: string, payload: unknown) => void; getSelection: () => SelectionSnapshot | null };
-type ApplyTarget = "selection" | "cursor" | "file";
-type UsageState =
-  | { status: "loading" }
-  | { status: "loaded"; used: number; limit: number; plan: string; resetDate: string }
-  | { status: "unauthenticated" }
-  | { status: "error"; message: string }
-  | { status: "unconfigured" };
-type AiApplyRequest = { fileId: string; code: string; language: string; range?: { startLine: number; endLine: number }; aiMessageId?: string; expectedVersion: number; skipCheck?: boolean };
-type AiApplyResponse = { file: { id: string; version: number; sizeBytes: number | null; updatedAt: string }; revisionId: string; linesReplaced: number; appliedFromAI: true };
-type AiApplyError = { error?: string; message?: string; currentVersion?: number };
-type ImagePreview = { name: string; sizeBytes: number; url: string; width?: number; height?: number };
-const AI_COMMANDS: Array<{ value: AiCommand; label: string; description: string; requiresSelection: boolean }> = [
-  { value: "/fix", label: "/fix", description: "Fix bugs in selection", requiresSelection: true },
-  { value: "/explain", label: "/explain", description: "Explain this code", requiresSelection: true },
-  { value: "/test", label: "/test", description: "Write unit tests", requiresSelection: false },
-  { value: "/comment", label: "/comment", description: "Add JSDoc comments", requiresSelection: true },
-  { value: "/refactor", label: "/refactor", description: "Improve code quality", requiresSelection: true },
-  { value: "/optimize", label: "/optimize", description: "Improve performance", requiresSelection: true },
+type PendingNativeOperation =
+  | { kind: "file"; fileId: string }
+  | { kind: "folder"; path: string }
+  | { kind: "rename"; fileId: string; oldPath: string; newPath: string }
+  | { kind: "delete"; fileId: string; path: string }
+  | { kind: "folder-rename"; oldPath: string; newPath: string }
+  | { kind: "folder-delete"; path: string };
+
+type WritablePermissionHandle = FileSystemHandle & {
+  queryPermission?: (descriptor: { mode: "readwrite" }) => Promise<PermissionState>;
+  requestPermission?: (descriptor: { mode: "readwrite" }) => Promise<PermissionState>;
+};
+
+const ensureWritePermission = async (
+  handle: FileSystemHandle,
+): Promise<boolean> => {
+  const writableHandle = handle as WritablePermissionHandle;
+  let permission = await writableHandle.queryPermission?.({
+    mode: "readwrite",
+  });
+  if (permission !== "granted") {
+    permission = await writableHandle.requestPermission?.({
+      mode: "readwrite",
+    });
+  }
+  return permission === "granted";
+};
+
+const INVALID_ENTRY_NAME = /[/\\:*?"<>|]/;
+const validateEntryName = (
+  value: string,
+  siblings: string[],
+  currentName?: string,
+) => {
+  const name = value.trim();
+  if (!name) return "Enter a name.";
+  if (INVALID_ENTRY_NAME.test(name)) {
+    return 'Names cannot contain / \\ : * ? " < > |.';
+  }
+  if (
+    siblings.some(
+      (sibling) =>
+        sibling.toLocaleLowerCase() !== currentName?.toLocaleLowerCase() &&
+        sibling.toLocaleLowerCase() === name.toLocaleLowerCase(),
+    )
+  ) {
+    return "An item with that name already exists in this folder.";
+  }
+  return "";
+};
+
+const SAFE_LOCAL_FILE_MESSAGE =
+  "Browser access to this folder was denied or blocked. Your work is safe as a draft.";
+
+const sameNativeOperation = (
+  left: PendingNativeOperation,
+  right: PendingNativeOperation,
+) => {
+  if (left.kind !== right.kind) return false;
+  if (left.kind === "file" && right.kind === "file") {
+    return left.fileId === right.fileId;
+  }
+  if (left.kind === "folder" && right.kind === "folder") {
+    return left.path === right.path;
+  }
+  if (left.kind === "rename" && right.kind === "rename") {
+    return left.fileId === right.fileId;
+  }
+  if (left.kind === "delete" && right.kind === "delete") {
+    return left.fileId === right.fileId;
+  }
+  if (left.kind === "folder-rename" && right.kind === "folder-rename") {
+    return left.oldPath === right.oldPath;
+  }
+  if (left.kind === "folder-delete" && right.kind === "folder-delete") {
+    return left.path === right.path;
+  }
+  return false;
+};
+
+interface FilePickerWindow extends Window {
+  showDirectoryPicker?: (options?: {
+    mode?: "read" | "readwrite";
+  }) => Promise<FileSystemDirectoryHandle>;
+  showOpenFilePicker?: () => Promise<FileSystemFileHandle[]>;
+}
+
+const NATIVE_HANDLE_DB = "devpulse-editor-handles";
+const NATIVE_HANDLE_STORE = "handles";
+const NATIVE_HANDLE_KEY = "active-workspace";
+const Editor = dynamic(
+  () =>
+    import("@monaco-editor/react").then((monacoReact) => {
+      monacoReact.loader.config({
+        paths: {
+          vs: "https://cdn.jsdelivr.net/npm/monaco-editor@0.56.0/min/vs",
+        },
+      });
+      return monacoReact.default;
+    }),
+  { ssr: false },
+);
+
+const getMonacoThemeName = (theme: ThemeConfig) =>
+  `devpulse-${theme.id.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`;
+let isMonacoEditorConfigured = false;
+const withMonacoOpacity = (color: string, opacity: number) => {
+  const hex = color.match(/^#([\da-f]{6})([\da-f]{2})?$/i);
+  if (!hex) return color;
+  return `#${hex[1]}${Math.round(opacity * 255)
+    .toString(16)
+    .padStart(2, "0")}`;
+};
+const getMonacoThemeData = (theme: ThemeConfig) => {
+  if (theme.monaco) return theme.monaco;
+  const { syntax, ui } = theme;
+  const border = withMonacoOpacity(ui["text-strong"], 0.08);
+  return {
+    base:
+      theme.type === "light"
+        ? ("vs" as const)
+        : theme.type === "hc"
+          ? ("hc-black" as const)
+          : ("vs-dark" as const),
+    inherit: true,
+    rules: [
+      { token: "comment", foreground: syntax.comment.replace(/^#/, ""), fontStyle: "italic" },
+      { token: "keyword", foreground: syntax.keyword.replace(/^#/, "") },
+      { token: "string", foreground: syntax.string.replace(/^#/, "") },
+      { token: "number", foreground: syntax.number.replace(/^#/, "") },
+      ...(syntax.boolean
+        ? [{ token: "constant.language", foreground: syntax.boolean.replace(/^#/, "") }]
+        : []),
+      ...(syntax.function
+        ? [
+            { token: "function", foreground: syntax.function.replace(/^#/, "") },
+            { token: "entity.name.function", foreground: syntax.function.replace(/^#/, "") },
+          ]
+        : []),
+      ...(syntax.variable
+        ? [
+            { token: "variable", foreground: syntax.variable.replace(/^#/, "") },
+            { token: "identifier", foreground: syntax.variable.replace(/^#/, "") },
+          ]
+        : []),
+      ...(syntax.property
+        ? [{ token: "property", foreground: syntax.property.replace(/^#/, "") }]
+        : []),
+      ...(syntax.type
+        ? [
+            { token: "type", foreground: syntax.type.replace(/^#/, "") },
+            { token: "type.identifier", foreground: syntax.type.replace(/^#/, "") },
+          ]
+        : []),
+    ],
+    colors: {
+      "editor.background": ui["editor-bg"],
+      "editor.foreground": syntax.foreground,
+      "editorLineNumber.foreground": ui["gutter-fg"],
+      "editorLineNumber.activeForeground": ui.accent,
+      "editorCursor.foreground": syntax.cursor,
+      "editor.selectionBackground": syntax.selection,
+      "editor.inactiveSelectionBackground": withMonacoOpacity(syntax.selection, 0.2),
+      "editor.lineHighlightBackground": ui["editor-line-highlight"],
+      "editorIndentGuide.background1": withMonacoOpacity(ui["text-strong"], 0.04),
+      "editorIndentGuide.activeBackground1": withMonacoOpacity(ui.accent, 0.34),
+      "editorBracketPairGuide.background1": withMonacoOpacity(ui["text-strong"], 0.07),
+      "editorBracketPairGuide.activeBackground1": withMonacoOpacity(ui.accent, 0.47),
+      "editorGutter.background": ui["editor-bg"],
+      "editorWidget.background": ui["dropdown-bg"],
+      "editorWidget.border": border,
+      "editorHoverWidget.background": ui["dropdown-bg"],
+      "editorHoverWidget.border": border,
+      "editorHoverWidget.foreground": syntax.foreground,
+      "editorSuggestWidget.background": ui["dropdown-bg"],
+      "editorSuggestWidget.border": border,
+      "editorSuggestWidget.foreground": syntax.foreground,
+      "editorSuggestWidget.selectedBackground": withMonacoOpacity(ui.secondary, 0.2),
+      "editorSuggestWidget.selectedForeground": ui["text-strong"],
+      "editorSuggestWidget.highlightForeground": ui.accent,
+      "editor.findMatchBackground": withMonacoOpacity(ui.secondary, 0.4),
+      "editor.findMatchHighlightBackground": withMonacoOpacity(ui.secondary, 0.2),
+    },
+  };
+};
+const getMonacoLanguageId = (language: string) =>
+  language === "jsx"
+    ? "javascript"
+    : language === "tsx"
+      ? "typescript"
+      : language;
+type MonacoDecoration = Parameters<
+  Monaco["editor"]["deltaDecorations"]
+>[1][number];
+const TEXT_FILE_EXTENSIONS = new Set([
+  "c",
+  "cc",
+  "cpp",
+  "cs",
+  "css",
+  "csv",
+  "dockerfile",
+  "env",
+  "go",
+  "h",
+  "html",
+  "java",
+  "js",
+  "jsx",
+  "json",
+  "md",
+  "mjs",
+  "php",
+  "ps1",
+  "py",
+  "rb",
+  "rs",
+  "scss",
+  "sh",
+  "sql",
+  "svg",
+  "toml",
+  "ts",
+  "tsx",
+  "txt",
+  "xml",
+  "yaml",
+  "yml",
+]);
+const EDITOR_LANGUAGES = [
+  { id: "plaintext", name: "Plain Text" },
+  { id: "html", name: "HTML" },
+  { id: "css", name: "CSS" },
+  { id: "javascript", name: "JavaScript" },
+  { id: "typescript", name: "TypeScript" },
+  { id: "jsx", name: "JSX" },
+  { id: "tsx", name: "TSX" },
+  { id: "json", name: "JSON" },
+  { id: "markdown", name: "Markdown" },
+  { id: "python", name: "Python" },
+  { id: "java", name: "Java" },
+  { id: "cpp", name: "C++" },
+  { id: "go", name: "Go" },
+  { id: "php", name: "PHP" },
+  { id: "sql", name: "SQL" },
+  { id: "yaml", name: "YAML" },
+  { id: "shell", name: "Shell" },
 ];
-const LARGE_FILE_LIMIT = 500 * 1024;
-const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024;
-const BINARY_MIME_TYPES = new Set([
-  "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/svg+xml", "image/ico", "image/x-icon",
-  "application/pdf", "application/zip", "application/x-zip-compressed", "application/x-tar", "application/gzip",
-  "application/x-7z-compressed", "application/x-rar-compressed", "application/octet-stream", "application/wasm",
-  "audio/mpeg", "audio/wav", "audio/ogg", "video/mp4", "video/webm", "video/ogg", "font/ttf", "font/otf", "font/woff", "font/woff2",
-]);
-const BINARY_EXTENSIONS = new Set([
-  "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "pdf", "zip", "tar", "gz", "tgz", "7z", "rar", "wasm", "exe", "dll",
-  "so", "dylib", "bin", "dat", "db", "sqlite", "sqlite3", "ttf", "otf", "woff", "woff2", "eot", "mp3", "mp4", "wav", "ogg", "webm",
-  "avi", "mov", "mkv", "class", "pyc", "pyo", "lock",
-]);
 
-export function isBinaryFile(file: File): boolean {
-  if (BINARY_MIME_TYPES.has(file.type.toLowerCase())) return true;
-  const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
-  return BINARY_EXTENSIONS.has(extension);
-}
-
-const isImageFileName = (name: string, mimeType = "") => mimeType.toLowerCase().startsWith("image/") || new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg"]).has(name.split(".").pop()?.toLowerCase() ?? "");
-
-export async function hasBinaryContent(file: File): Promise<boolean> {
-  const bytes = new Uint8Array(await file.slice(0, 512).arrayBuffer());
-  if (!bytes.length) return false;
-  if (bytes.some((byte) => byte === 0)) return true;
-  let nonPrintable = 0;
-  for (const byte of bytes) if (byte < 9 || (byte > 13 && byte < 32) || byte === 127) nonPrintable += 1;
-  return nonPrintable / bytes.length > 0.3;
-}
-
-export type UnreadableFile = { name: string; path: string; reason: "binary" | "too_large" | "encoding_error"; sizeBytes?: number; mimeType?: string };
-
-const formatFileSize = (sizeBytes: number) => sizeBytes >= 1024 * 1024 ? `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(sizeBytes / 1024))} KB`;
-
-const ImagePreviewTab: React.FC<{ name: string; sizeBytes: number; url: string; width?: number; height?: number; onClose: () => void }> = ({ name, sizeBytes, url, width, height, onClose }) => (
-  <div className="flex h-full flex-col items-center justify-center gap-4 p-8 text-center text-slate-300"><img src={url} alt={name} className="max-h-[60%] max-w-full object-contain" /><div><h2 className="text-sm font-bold text-white">{name}</h2><p className="mt-1 text-[11px] text-slate-500">{formatFileSize(sizeBytes)}{width && height ? ` • ${width} × ${height}` : ""}</p><p className="mt-2 text-xs text-slate-400">This file cannot be edited here</p></div><div className="flex gap-2"><a href={url} download={name} className="bg-cyan-400/15 px-3 py-1.5 text-xs text-cyan-300">Download</a><button onClick={onClose} className="px-3 py-1.5 text-xs text-slate-400">Close</button></div></div>
-);
-
-const UnreadableFileRow: React.FC<{ file: UnreadableFile; onPreview?: () => void }> = ({ file, onPreview }) => {
-  const description = file.reason === "too_large" ? `File too large (${formatFileSize(file.sizeBytes || 0)}) — maximum is 10 MB` : file.reason === "encoding_error" ? `Could not read ${file.name} — unsupported encoding` : `Binary file — cannot be edited in Devpulse\nType: ${file.mimeType || "unknown"}  •  Size: ${formatFileSize(file.sizeBytes || 0)}`;
-  return <button type="button" role="treeitem" title={description} onClick={onPreview} className="flex w-full items-center gap-2 px-3 py-1 text-left text-red-400/60 line-through"><span aria-hidden="true">🚫</span><span className="truncate">{file.name}</span></button>;
+const isTextEditorFile = (name: string) => {
+  const normalizedName = name.toLowerCase();
+  if (normalizedName === "dockerfile" || normalizedName === "makefile") {
+    return true;
+  }
+  return TEXT_FILE_EXTENSIONS.has(normalizedName.split(".").pop() || "");
 };
 
-const useAnnounce = () => {
-  const [message, setMessage] = useState("");
-  const announce = useCallback((nextMessage: string) => setMessage(nextMessage), []);
-  const liveRegion = <div className="sr-only" aria-live="assertive" aria-atomic="true">{message}</div>;
-  return { announce, liveRegion };
+type ChangedLineKind = "added" | "modified";
+type EditorSearchMode = "file" | "workspace" | "quick-open" | null;
+
+interface WorkspaceSearchMatch {
+  file: EditorFile;
+  line: number;
+  column: number;
+  text: string;
+}
+
+const getLineChanges = (savedText: string, currentText: string) => {
+  const savedLines = savedText ? savedText.split("\n") : [];
+  const currentLines = currentText ? currentText.split("\n") : [];
+  let prefixLength = 0;
+
+  while (
+    prefixLength < savedLines.length &&
+    prefixLength < currentLines.length &&
+    savedLines[prefixLength] === currentLines[prefixLength]
+  ) {
+    prefixLength++;
+  }
+
+  let suffixLength = 0;
+  while (
+    suffixLength < savedLines.length - prefixLength &&
+    suffixLength < currentLines.length - prefixLength &&
+    savedLines[savedLines.length - 1 - suffixLength] ===
+      currentLines[currentLines.length - 1 - suffixLength]
+  ) {
+    suffixLength++;
+  }
+
+  const savedChangeCount = savedLines.length - prefixLength - suffixLength;
+  const currentChangeCount = currentLines.length - prefixLength - suffixLength;
+  const changedLines = new Map<number, ChangedLineKind>();
+
+  for (let offset = 0; offset < currentChangeCount; offset++) {
+    changedLines.set(
+      prefixLength + offset,
+      offset < savedChangeCount ? "modified" : "added",
+    );
+  }
+
+  const removedAtLine =
+    savedChangeCount > currentChangeCount
+      ? Math.min(
+          prefixLength + currentChangeCount,
+          Math.max(currentLines.length - 1, 0),
+        )
+      : null;
+
+  return { changedLines, removedAtLine };
 };
 
-const useFocusTrap = (containerRef: React.RefObject<HTMLElement>, enabled: boolean, initialFocusRef?: React.RefObject<HTMLElement>) => {
-  useEffect(() => {
-    if (!enabled || !containerRef.current) return;
-    const container = containerRef.current;
-    const getFocusable = () => Array.from(container.querySelectorAll<HTMLElement>("button, [href], input, textarea, select, [tabindex]"));
-    (initialFocusRef?.current || getFocusable()[0])?.focus();
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Tab") return;
-      const focusable = getFocusable();
-      if (!focusable.length) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+const openNativeHandleDb = (): Promise<IDBDatabase> =>
+  new Promise((resolve, reject) => {
+    const request = indexedDB.open(NATIVE_HANDLE_DB, 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore(NATIVE_HANDLE_STORE);
     };
-    container.addEventListener("keydown", handleKeyDown);
-    return () => container.removeEventListener("keydown", handleKeyDown);
-  }, [containerRef, enabled, initialFocusRef]);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () =>
+      reject(request.error || new Error("Unable to open browser storage."));
+  });
+
+const storeNativeHandle = async (
+  nativeHandle: NativeEditorHandle,
+): Promise<void> => {
+  const db = await openNativeHandleDb();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction(NATIVE_HANDLE_STORE, "readwrite");
+    transaction
+      .objectStore(NATIVE_HANDLE_STORE)
+      .put(nativeHandle, NATIVE_HANDLE_KEY);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () =>
+      reject(transaction.error || new Error("Unable to save folder access."));
+  });
+  db.close();
 };
 
-const useMonacoSelection = (selection: SelectionSnapshot | null) => selection?.selectedText ?? "";
-
-export enum FileOrigin {
-  API = "api",
-  LOCAL = "local",
-  NEW = "new",
-  READONLY = "readonly",
-}
-
-const OriginBadge: React.FC<{ origin: EditorFile["origin"] }> = ({ origin }) => {
-  if (origin === FileOrigin.LOCAL) return <span title="This file is not saved to Devpulse. Save it to persist across sessions." className="shrink-0 text-[9px] text-amber-300">local</span>;
-  if (origin === FileOrigin.NEW) return <span title="New file — save to add to your project" className="shrink-0 text-[9px] text-purple-300">unsaved</span>;
-  return null;
-};
-
-const LocalSaveDialog: React.FC<{ onSave: () => void; onKeep: () => void; onCancel: () => void }> = ({ onSave, onKeep, onCancel }) => (
-  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6" role="dialog" aria-modal="true">
-    <div className="w-full max-w-md border border-[#44346d] bg-[#161624] p-5 shadow-2xl">
-      <h2 className="text-sm font-bold text-white">Save local file</h2>
-      <p className="mt-3 text-xs leading-5 text-slate-300">This file is from your local machine.<br />Save it to your Devpulse project to<br />persist it across sessions.</p>
-      <div className="mt-5 flex justify-end gap-2 text-xs"><button onClick={onCancel} className="px-3 py-2 text-slate-400">Cancel</button><button onClick={onKeep} className="border border-[#332b50] px-3 py-2 text-slate-300">Keep Local Only</button><button onClick={onSave} className="bg-[#7C3AED] px-3 py-2 font-bold text-white">Save to Project</button></div>
-    </div>
-  </div>
-);
-
-const NewFilePrompt: React.FC<{ name: string; folder: string; setName: (value: string) => void; setFolder: (value: string) => void; onSave: () => void; onCancel: () => void }> = ({ name, folder, setName, setFolder, onSave, onCancel }) => (
-  <div className="border-b border-purple-400/30 bg-purple-950/30 px-4 py-2"><div className="mb-2 text-[11px] text-purple-200">Give this file a name and path to save it</div><div className="flex flex-wrap items-center gap-2"><input autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="filename.ts" className="w-36 border border-[#44346d] bg-[#0d0d16] px-2 py-1.5 text-[11px] text-white" /><span className="text-slate-500">in</span><input value={folder} onChange={(event) => setFolder(event.target.value)} placeholder="/src/" className="w-28 border border-[#44346d] bg-[#0d0d16] px-2 py-1.5 text-[11px] text-white" /><button onClick={onSave} className="bg-[#7C3AED] px-3 py-1.5 text-[11px] font-bold text-white">Save to Project</button><button onClick={onCancel} className="px-2 py-1.5 text-[11px] text-slate-400">Cancel</button></div></div>
-);
-
-const ShimmerLines: React.FC<{ count?: number; className?: string }> = ({ count = 3, className = "" }) => (
-  <div className={`space-y-2 ${className}`}>{Array.from({ length: count }, (_, index) => <div key={index} className="h-3 animate-[shimmer_1.5s_infinite] bg-gradient-to-r from-[var(--dp-surface)] via-[var(--dp-surface2)] to-[var(--dp-surface)] bg-[length:200%_100%]" />)}</div>
-);
-
-const ProjectLoadingSkeleton: React.FC = () => (
-  <div className="flex h-full min-h-0 flex-col bg-[#0A0A0F] text-slate-300" aria-busy="true" aria-label="Loading project files">
-    <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[#28243c] bg-[#11111a] px-3"><div className="h-5 w-[120px] animate-pulse bg-[#28243c]" /><div className="h-5 w-[80px] animate-pulse bg-[#28243c]" /></div>
-    <div className="flex min-h-0 flex-1"><aside className="w-[208px] shrink-0 border-r border-[#28243c] bg-[#11111a] p-3"><div className="space-y-4">{Array.from({ length: 3 }, (_, index) => <div key={index} className="space-y-2"><div className="h-3 w-3/4 animate-[shimmer_1.5s_infinite] bg-gradient-to-r from-[var(--dp-surface)] via-[var(--dp-surface2)] to-[var(--dp-surface)] bg-[length:200%_100%]" /><div className="ml-3 space-y-2"><ShimmerLines count={2} /></div></div>)}</div></aside><main className="flex min-w-0 flex-1 items-center justify-center"><div className="flex flex-col items-center gap-3"><Zap className="h-8 w-8 animate-pulse text-purple-400" /><span className="text-sm text-slate-500">Loading your project...</span></div></main></div>
-  </div>
-);
-
-const EmptyProjectState: React.FC<{ onNewFile: () => void; onUpload: () => void; onOpenFolder: () => void }> = ({ onNewFile, onUpload, onOpenFolder }) => (
-  <div className="flex h-full flex-col items-center justify-center px-6 text-center"><FolderOpen className="h-12 w-12 text-slate-600" /><h2 className="mt-4 text-lg text-slate-200">No files yet</h2><p className="mt-1 text-sm text-slate-500">Create your first file to start coding</p><div className="mt-5 flex gap-2"><button onClick={onNewFile} className="flex items-center gap-1 bg-[#7C3AED] px-3 py-2 text-xs font-bold text-white"><FilePlus className="h-3.5 w-3.5" />New File</button><button onClick={onUpload} className="flex items-center gap-1 border border-[#44346d] px-3 py-2 text-xs text-slate-200"><File className="h-3.5 w-3.5" />Upload Files</button></div><div className="my-5 flex w-full max-w-xs items-center gap-3 text-[10px] text-slate-600"><span className="h-px flex-1 bg-[#28243c]" />OR<span className="h-px flex-1 bg-[#28243c]" /></div><p className="text-xs text-slate-500">Or load a local folder</p><button onClick={onOpenFolder} className="mt-3 flex items-center gap-1 border border-[#332b50] px-3 py-2 text-xs text-slate-300"><FolderOpen className="h-3.5 w-3.5" />Open Folder</button></div>
-);
-
-const NoActiveFileState: React.FC<{ recentFiles: EditorFile[]; onOpen: (file: EditorFile) => void; onNewFile: () => void; onSearch: () => void; onOpenFile: () => void; onAskAi: () => void }> = ({ recentFiles, onOpen, onNewFile, onSearch, onOpenFile, onAskAi }) => (
-  <div className="mx-auto flex h-full w-full max-w-2xl flex-col justify-center px-8"><h2 className="text-xs font-bold uppercase tracking-widest text-slate-500">Recent files</h2><div className="mt-3 space-y-1">{recentFiles.length ? recentFiles.slice(0, 5).map((file) => <button key={file.id} onClick={() => onOpen(file)} className="flex w-full items-center gap-3 border border-transparent px-3 py-2 text-left hover:border-[#332b50] hover:bg-[#11111a]"><FileTypeIcon file={file} /><span className="text-xs text-slate-200">{file.name}</span><span className="ml-auto truncate text-[10px] text-slate-600">{file.path}</span></button>) : <p className="py-3 text-xs text-slate-600">No recently opened files</p>}</div><h2 className="mt-8 text-xs font-bold uppercase tracking-widest text-slate-500">Quick actions</h2><div className="mt-3 grid grid-cols-2 gap-2"><button onClick={onSearch} className="border border-[#28243c] bg-[#11111a] p-3 text-left text-xs text-slate-300">Ctrl+P <span className="block text-[10px] text-slate-600">Search files</span></button><button onClick={onNewFile} className="border border-[#28243c] bg-[#11111a] p-3 text-left text-xs text-slate-300">Ctrl+N <span className="block text-[10px] text-slate-600">New file</span></button><button onClick={onOpenFile} className="border border-[#28243c] bg-[#11111a] p-3 text-left text-xs text-slate-300">Ctrl+O <span className="block text-[10px] text-slate-600">Open local file</span></button><button onClick={onAskAi} className="border border-[#28243c] bg-[#11111a] p-3 text-left text-xs text-slate-300">Ctrl+I <span className="block text-[10px] text-slate-600">Ask AI</span></button></div></div>
-);
-
-const APIErrorState: React.FC<{ message: string; onRetry: () => void; onWorkOffline: () => void }> = ({ message, onRetry, onWorkOffline }) => (
-  <div className="flex h-full flex-col items-center justify-center px-6 text-center"><AlertCircle className="h-12 w-12 text-red-400" /><h2 className="mt-4 text-lg text-slate-200">Could not load project</h2><p className="mt-2 max-w-md text-sm text-slate-500">{message}</p><div className="mt-5 flex gap-2"><button onClick={onRetry} className="bg-[#7C3AED] px-4 py-2 text-xs font-bold text-white">Retry</button><button onClick={onWorkOffline} className="border border-[#44346d] px-4 py-2 text-xs text-slate-300">Work Offline</button></div></div>
-);
-
-const LargeFileWarning: React.FC<{ fileName: string; sizeBytes: number; onOpen: () => void; onClose: () => void }> = ({ fileName, sizeBytes, onOpen, onClose }) => {
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const { announce, liveRegion } = useAnnounce();
-  const size = `${(sizeBytes / 1024 / 1024).toFixed(1)} MB`;
-  useEffect(() => { closeRef.current?.focus(); announce(`Warning: Large file detected. ${fileName} is ${size}. Opening may affect performance. Open anyway or Close.`); }, [fileName, size, announce]);
-  return <div role="alert" className="flex shrink-0 items-center gap-3 border-b border-amber-400/30 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-100"><AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" /><span className="min-w-0 flex-1">Large file ({size}) — syntax highlighting and AI features are disabled</span><button onClick={onOpen} tabIndex={0} className="shrink-0 border border-amber-300/30 px-2 py-1">Open anyway</button><button ref={closeRef} onClick={onClose} tabIndex={0} className="shrink-0 text-amber-300">Close</button>{liveRegion}</div>;
-};
-
-const useRecentFiles = (projectId: string, activeFile?: EditorFile) => {
-  const storageKey = projectId ? `devpulse:recent-files:${projectId}` : "";
-  const [recentPaths, setRecentPaths] = useState<string[]>([]);
-  useEffect(() => {
-    if (!storageKey) return;
-    try { setRecentPaths(JSON.parse(localStorage.getItem(storageKey) || "[]") as string[]); } catch { setRecentPaths([]); }
-  }, [storageKey]);
-  useEffect(() => {
-    if (!storageKey || !activeFile) return;
-    setRecentPaths((previous) => {
-      const next = [activeFile.path, ...previous.filter((path) => path !== activeFile.path)].slice(0, 10);
-      localStorage.setItem(storageKey, JSON.stringify(next));
-      return next;
-    });
-  }, [activeFile?.path, storageKey]);
-  return recentPaths;
-};
-
-const useAIUsage = (enabled: boolean) => {
-  const [usage, setUsage] = useState<UsageState>({ status: "loading" });
-  const fetchUsage = useCallback(async () => {
-    try {
-      const response = await fetch(`${API_BASE}/v1/ai/usage`, { credentials: "include" });
-      if (response.status === 401) { setUsage({ status: "unauthenticated" }); return; }
-      if (response.status === 503) { setUsage({ status: "unconfigured" }); return; }
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({})) as { message?: string };
-        setUsage({ status: "error", message: body.message ?? `Failed to load usage (${response.status})` });
-        return;
-      }
-      const data = await response.json() as { used: number; limit: number; plan: string; resetDate: string };
-      setUsage({ status: "loaded", used: data.used, limit: data.limit, plan: data.plan, resetDate: data.resetDate });
-    } catch {
-      setUsage({ status: "error", message: "Could not reach usage service" });
-    }
-  }, []);
-  useEffect(() => {
-    if (!enabled) return;
-    void fetchUsage();
-    const timer = window.setInterval(() => void fetchUsage(), 300000);
-    return () => window.clearInterval(timer);
-  }, [enabled, fetchUsage]);
-  useEffect(() => {
-    if (!enabled) return;
-    const handleRetry = () => { void fetchUsage(); };
-    window.addEventListener("devpulse-ai-usage-retry", handleRetry);
-    return () => window.removeEventListener("devpulse-ai-usage-retry", handleRetry);
-  }, [enabled, fetchUsage]);
-  useEffect(() => {
-    if (usage.status !== "unauthenticated") return;
-    const handleFocus = () => { void fetchUsage(); };
-    window.addEventListener("focus", handleFocus);
-    return () => window.removeEventListener("focus", handleFocus);
-  }, [usage.status, fetchUsage]);
-  return { usage, refetch: fetchUsage, setUsage };
-};
-
-export const DEVPULSE_MONACO_THEME = {
-  base: "vs-dark", inherit: true,
-  rules: [
-    { token: "comment", foreground: "6A9955" }, { token: "keyword", foreground: "569CD6" },
-    { token: "string", foreground: "CE9178" }, { token: "identifier", foreground: "9CDCFE" },
-    { token: "number", foreground: "B5CEA8" }, { token: "type", foreground: "4EC9B0" },
-    { token: "function", foreground: "DCDCAA" },
-  ],
-  colors: {
-    "editor.background": "#0A0A0F", "editor.lineHighlightBackground": "#1a1a2e",
-    "editor.selectionBackground": "#7C3AED33", "editorCursor.foreground": "#7C3AED",
-    "editorLineNumber.foreground": "#4b4b63", "editorLineNumber.activeForeground": "#c4b5fd",
-    "editorIndentGuide.background1": "#1c1c2b", "editorIndentGuide.activeBackground1": "#3b2d63",
-  },
-} as const;
-
-const languageForFile = (file?: EditorFile) => {
-  const extension = file?.name.split(".").pop()?.toLowerCase();
-  if (extension === "py") return "python";
-  if (extension === "rs") return "rust";
-  if (extension === "go") return "go";
-  return "javascript";
-};
-
-const monacoLanguageForFile = (file?: EditorFile, forcePlaintext = false) => {
-  if (forcePlaintext) return "plaintext";
-  const extension = file?.name.split(".").pop()?.toLowerCase();
-  if (extension === "ts" || extension === "tsx") return "typescript";
-  if (extension === "js" || extension === "jsx") return "javascript";
-  if (extension === "json") return "json";
-  if (extension === "css" || extension === "scss") return "scss";
-  if (extension === "md") return "markdown";
-  if (extension === "html") return "html";
-  return extension || "plaintext";
-};
-
-const extractCode = (text: string) =>
-  text.match(/```(?:[\w#+-]+)?\s*([\s\S]*?)```/)?.[1]?.trim() || text;
-const extractCodeLanguage = (text: string) =>
-  text.match(/```([\w#+-]+)?\s*[\s\S]*?```/)?.[1] || "text";
-
-const debounce = <T extends (...args: never[]) => void>(callback: T, delay: number) => {
-  let timer: number | undefined;
-  const debounced = (...args: Parameters<T>) => {
-    if (timer !== undefined) window.clearTimeout(timer);
-    timer = window.setTimeout(() => callback(...args), delay);
-  };
-  debounced.cancel = () => { if (timer !== undefined) window.clearTimeout(timer); };
-  return debounced;
-};
-
-const localEditorSessionKey = (projectId: string) => `dp-editor-session-${projectId}`;
-
-const readStoredEditorSession = (projectId: string): SessionState | null => {
-  if (typeof window === "undefined" || !projectId) return null;
-  try {
-    const rawValue = window.localStorage.getItem(localEditorSessionKey(projectId));
-    if (!rawValue) return null;
-    const parsed = JSON.parse(rawValue) as Partial<SessionState>;
-    if (!parsed || !Array.isArray(parsed.openFiles)) return null;
-    return {
-      openFiles: parsed.openFiles,
-      activeFile: parsed.activeFile ?? parsed.openFiles[0],
-      scrollPositions: parsed.scrollPositions ?? {},
-      cursorPositions: parsed.cursorPositions ?? {},
-    };
-  } catch {
-    return null;
-  }
-};
-
-const persistStoredEditorSession = (projectId: string, state: SessionState) => {
-  if (typeof window === "undefined" || !projectId) return;
-  window.localStorage.setItem(localEditorSessionKey(projectId), JSON.stringify({
-    openFiles: state.openFiles,
-    activeFile: state.activeFile,
-    scrollPositions: state.scrollPositions,
-    cursorPositions: state.cursorPositions,
-  }));
-};
-
-const FileTypeIcon: React.FC<{ file: EditorFile; className?: string }> = ({ file, className = "h-4 w-4" }) => {
-  const extension = file.name.split(".").pop()?.toLowerCase();
-  if (["tsx", "jsx", "ts", "js"].includes(extension || "")) return <FileCode className={`${className} text-cyan-400`} />;
-  if (["css", "scss"].includes(extension || "")) return <Palette className={`${className} text-blue-400`} />;
-  if (extension === "json") return <Braces className={`${className} text-amber-400`} />;
-  if (extension === "md") return <FileText className={`${className} text-slate-400`} />;
-  if (extension === "py") return <FileCode className={`${className} text-green-400`} />;
-  if (extension === "html") return <Globe className={`${className} text-orange-400`} />;
-  return <File className={`${className} text-slate-500`} />;
-};
-
-const moveTreeFocus = (event: React.KeyboardEvent<HTMLElement>, direction: 1 | -1) => {
-  const items = Array.from(event.currentTarget.closest("[role=tree]")?.querySelectorAll<HTMLElement>("[role=treeitem]") || []);
-  const index = items.indexOf(event.currentTarget);
-  items[(index + direction + items.length) % items.length]?.focus();
-};
-
-const FileRow: React.FC<{ file: EditorFile; active: boolean; onOpen: () => void; onMenu: (event: React.MouseEvent<HTMLButtonElement>) => void }> = ({ file, active, onOpen, onMenu }) => (
-  <button role="treeitem" aria-selected={active} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); onOpen(); } if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); moveTreeFocus(event, event.key === "ArrowDown" ? 1 : -1); } }} onClick={onOpen} onContextMenu={onMenu} className={`group flex w-full items-center gap-2 border-l-2 px-3 py-1 text-left ${active ? "border-l-[#7C3AED] bg-[#1a1a2e] text-white" : "border-l-transparent text-slate-400 hover:bg-[#1a1a2e]"}`}>
-    {file.origin === FileOrigin.NEW && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-purple-400" />}<FileTypeIcon file={file} /> <span className={`truncate ${file.origin === FileOrigin.LOCAL ? "italic text-amber-300" : ""}`}>{file.name}</span>{file.origin === FileOrigin.LOCAL && <span className="shrink-0 text-[9px] text-slate-500">(local)</span>}
-    {file.isDirty && <span className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />}
-  </button>
-);
-
-const languageLabel = (language: string) => language.toLowerCase().replace("typescript", "TypeScript").replace("javascript", "JavaScript").replace("python", "Python");
-
-const lineOffset = (content: string, line: number, column: number) => {
-  const lines = content.split("\n");
-  return lines.slice(0, Math.max(0, line - 1)).reduce((total, current) => total + current.length + 1, 0) + Math.max(0, column - 1);
-};
-
-const buildAppliedContent = (content: string, replacement: string, target: ApplyTarget, selection: SelectionSnapshot | null, cursor: CursorPosition) => {
-  if (target === "selection" && selection) {
-    const start = lineOffset(content, selection.startLineNumber, selection.startColumn);
-    const end = lineOffset(content, selection.endLineNumber, selection.endColumn);
-    return `${content.slice(0, start)}${replacement}${content.slice(end)}`;
-  }
-  if (target === "cursor") {
-    const offset = lineOffset(content, cursor.lineNumber, cursor.column);
-    return `${content.slice(0, offset)}${replacement}${content.slice(offset)}`;
-  }
-  return replacement;
-};
-
-const ApplyPreview: React.FC<{ message: AiMessage; activeFile?: EditorFile; content: string; cursor: CursorPosition; onApply: (content: string) => void }> = ({ message, activeFile, content, cursor, onApply }) => {
-  const selection = message.selection || null;
-  const hasSelection = Boolean(selection?.selectedText);
-  const [target, setTarget] = useState<ApplyTarget>(hasSelection ? "selection" : "file");
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const [mismatchConfirmed, setMismatchConfirmed] = useState(false);
-  const replacement = extractCode(message.text);
-  const nextContent = activeFile ? buildAppliedContent(content, replacement, target, selection, cursor) : content;
-  const aiLanguage = extractCodeLanguage(message.text).toLowerCase();
-  const fileLanguage = activeFile?.language?.toLowerCase() || "plaintext";
-  const mismatch = aiLanguage && aiLanguage !== "text" && !fileLanguage.includes(aiLanguage) && !(aiLanguage === "js" && fileLanguage.includes("javascript")) && !(aiLanguage === "ts" && fileLanguage.includes("typescript"));
-  const removedText = target === "selection" ? selection?.selectedText || "" : target === "file" ? content : "";
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const firstButtonRef = useRef<HTMLButtonElement>(null);
-  const { announce, liveRegion } = useAnnounce();
-  useFocusTrap(dialogRef, previewOpen, firstButtonRef);
-  useEffect(() => { if (previewOpen) announce(mismatch && !mismatchConfirmed ? `Warning: AI returned ${languageLabel(aiLanguage)} but your file is ${languageLabel(fileLanguage)}.` : `Diff preview dialog. ${replacement.split("\n").length} lines will be changed. Review the changes and confirm.`); }, [previewOpen, replacement, mismatch, mismatchConfirmed, aiLanguage, fileLanguage, announce]);
-  const showDiff = () => { setPreviewOpen(true); setMismatchConfirmed(false); };
-  const targetOptions: Array<{ value: ApplyTarget; label: string }> = [{ value: "selection", label: "Replace selection" }, { value: "cursor", label: "Insert at cursor" }, { value: "file", label: "Replace whole file" }];
-  const radioRefs = useRef<Record<string, HTMLLabelElement | null>>({});
-  const targetKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const enabled = targetOptions.filter((option) => option.value !== "selection" || hasSelection);
-    const focused = enabled.find((option) => radioRefs.current[option.value] === document.activeElement || document.activeElement?.closest(`#target-${option.value}`));
-    if (event.key === " ") { event.preventDefault(); if (focused) setTarget(focused.value); return; }
-    if (!event.key.startsWith("Arrow")) return;
-    event.preventDefault();
-    const index = Math.max(0, enabled.findIndex((option) => option.value === (focused?.value || target)));
-    const next = event.key === "ArrowDown" || event.key === "ArrowRight" ? (index + 1) % enabled.length : (index - 1 + enabled.length) % enabled.length;
-    const nextTarget = enabled[next];
-    if (nextTarget) { setTarget(nextTarget.value); window.requestAnimationFrame(() => radioRefs.current[nextTarget.value]?.focus()); }
-  };
-  return <div ref={dialogRef} role={previewOpen ? "dialog" : undefined} aria-modal={previewOpen ? "true" : undefined} aria-labelledby={previewOpen ? "diff-preview-title" : undefined} aria-describedby={previewOpen ? "diff-preview-description" : undefined} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setPreviewOpen(false); } }} className="mt-2 border border-[#28243c] bg-[#0d0d16] p-2">
-    {(!hasSelection || previewOpen) && <div className="mb-2 text-[10px] text-slate-400"><span id="apply-target-label">Apply code to:</span><div role="radiogroup" aria-labelledby="apply-target-label" onKeyDown={targetKeyDown} className="mt-1 space-y-1">{targetOptions.map((option) => <label key={option.value} ref={(element) => { radioRefs.current[option.value] = element; }} id={`target-${option.value}`} role="radio" aria-checked={target === option.value} tabIndex={option.value === "selection" && !hasSelection ? -1 : target === option.value ? 0 : -1} className="flex items-center gap-1"><input type="radio" checked={target === option.value} disabled={option.value === "selection" && !hasSelection} onChange={() => setTarget(option.value)} />{option.label}</label>)}</div></div>}
-    {!previewOpen ? <button onClick={showDiff} className="mt-2 w-full bg-cyan-400/15 px-2 py-1.5 text-[10px] font-bold text-cyan-300">Apply to editor</button> : <><h2 id="diff-preview-title" className="sr-only">Diff preview</h2><p id="diff-preview-description" className="sr-only">Review the changes and confirm.</p><div className="max-h-[200px] overflow-auto border border-[#28243c] p-2 font-mono text-[10px]">{removedText && removedText.split("\n").map((line, index) => <div key={`old-${index}`} className="bg-red-950/40 px-1 text-red-300">- {line}</div>)}{removedText && <div className="my-1 border-t border-[#28243c]" />}{replacement.split("\n").map((line, index) => <div key={`new-${index}`} className="bg-green-950/40 px-1 text-green-300">+ {line}</div>)}</div>{mismatch && !mismatchConfirmed ? <div role="alertdialog" aria-modal="true" aria-labelledby="mismatch-title" className="mt-2 text-[10px] text-amber-300"><span id="mismatch-title">AI returned {languageLabel(aiLanguage)} but your file is {languageLabel(fileLanguage)}. Apply anyway?</span><div className="mt-2 flex gap-2"><button ref={firstButtonRef} onClick={() => setMismatchConfirmed(true)} className="bg-amber-500/20 px-2 py-1">Apply anyway</button><button onClick={() => setPreviewOpen(false)} className="px-2 py-1 text-slate-500">Cancel</button></div></div> : <div className="mt-2 flex justify-end gap-2"><button ref={firstButtonRef} onClick={() => onApply(nextContent)} className="bg-green-500/20 px-2 py-1 text-[10px] text-green-300">Apply</button><button aria-label="Close diff preview" onClick={() => setPreviewOpen(false)} className="px-2 py-1 text-[10px] text-slate-500">Cancel</button></div>}</>}
-    {liveRegion}
-  </div>;
-};
-
-const ContextIndicator: React.FC<{ file?: EditorFile; cursor: CursorPosition; selection: SelectionSnapshot | null; onClear: () => void; enabled: boolean }> = ({ file, cursor, selection, onClear, enabled }) => !enabled ? <div className="mb-2 text-[10px] text-slate-600">Context cleared</div> : <div className="mb-2 border border-[#28243c] bg-[#0d0d16] p-2 text-[10px] text-slate-400"><div className="mb-1 flex items-center justify-between uppercase tracking-wider text-slate-500"><span>Context</span><button onClick={onClear} aria-label="Clear context"><X className="h-3 w-3" /></button></div><div className="text-cyan-300">📄 {file?.name || "No file"} ({languageLabel(file?.language || "plaintext")})</div><div>📍 Line {cursor.lineNumber}, Col {cursor.column}</div>{selection?.selectedText && <div>🔲 {selection.selectedText.split("\n").length} lines selected</div>}<div>🌿 main branch</div></div>;
-
-const UsageMeter: React.FC<{ usage: UsageState }> = ({ usage }) => {
-  if (usage.status === "loading") return <div className="mt-2"><div className="mb-1 h-2 animate-pulse rounded bg-[var(--dp-surface2)]" /><p className="text-xs text-slate-500">Loading usage...</p></div>;
-  if (usage.status === "unauthenticated") return <div className="flex items-center gap-2 rounded border border-red-400/20 bg-red-500/10 p-2"><AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-300" /><div className="min-w-0 flex-1"><p className="text-xs font-medium text-red-300">Session expired</p><p className="text-[10px] text-slate-500">Your login session has ended</p></div><button onClick={() => { window.location.href = "/login"; }} className="whitespace-nowrap text-[10px] font-medium text-purple-300 hover:text-purple-200">Sign in again →</button></div>;
-  if (usage.status === "unconfigured") return <div className="flex items-center gap-2 rounded border border-amber-400/20 bg-amber-500/10 p-2"><AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" /><p className="text-xs text-slate-500">AI service not configured</p></div>;
-  if (usage.status === "error") return <div className="flex items-center gap-2"><p className="min-w-0 flex-1 text-[10px] text-slate-500">{usage.message}</p><button onClick={() => window.dispatchEvent(new Event("devpulse-ai-usage-retry"))} className="text-[10px] text-purple-300 hover:text-purple-200">Retry</button></div>;
-  const percentage = Math.min(100, Math.round((usage.used / usage.limit) * 100)); const warning = percentage >= 80 && percentage < 100; const exhausted = percentage >= 100; return <div className="mt-2"><div className="flex justify-between text-[10px] text-slate-500"><span>{usage.used.toLocaleString()} / {usage.limit.toLocaleString()} requests this month</span>{exhausted && <span className="text-red-300">Monthly limit reached</span>}</div><div className="mt-1 h-1.5 bg-[#28243c]"><div className={`h-full ${exhausted ? "bg-red-400" : warning ? "bg-amber-400" : "bg-purple-400"}`} style={{ width: `${percentage}%` }} /></div>{warning && <div className="mt-1 text-[10px] text-amber-300">Running low on AI requests</div>}{exhausted && <><div id="ai-limit-message" role="status" className="mt-1 text-[10px] text-red-300">Monthly AI request limit reached. Upgrade to Pro for more requests.</div><button aria-label="Upgrade to Pro to get more AI requests" className="mt-2 text-[10px] text-cyan-300">Upgrade to Pro →</button></>}</div>;
-};
-
-const LargeFileAiBanner: React.FC<{ fileName: string; sizeBytes: number; selectionIsSmall: boolean }> = ({ fileName, sizeBytes, selectionIsSmall }) => (
-  <div role="status" className={`shrink-0 border-b px-3 py-2 text-[10px] ${selectionIsSmall ? "border-green-400/30 bg-green-950/30 text-green-200" : "border-amber-400/30 bg-amber-950/30 text-amber-100"}`}>
-    <div className="flex items-center gap-2 font-bold">{selectionIsSmall ? <Check className="h-3.5 w-3.5 shrink-0 text-green-300" /> : <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" />}{selectionIsSmall ? "Your selection is small enough for AI." : "AI disabled for large files"}</div>
-    {selectionIsSmall ? <p className="mt-1 pl-5">Ask about it below.</p> : <><p className="mt-1 pl-5">{fileName} is {formatFileSize(sizeBytes)} — too large to send to the AI service safely.</p><div className="mt-2 pl-5"><p>To use AI:</p><ul className="mt-1 list-disc pl-4"><li>Select a specific section of code and ask about that section only</li><li>Or open a smaller file</li></ul></div></>}
-  </div>
-);
-
-const PreviousConversations: React.FC<{ conversations: AiConversationSummary[]; onLoad: (conversation: AiConversationSummary) => void }> = ({ conversations, onLoad }) => {
-  const [expanded, setExpanded] = useState(false);
-  if (conversations.length === 0) return null;
-  return <div className="border-b border-[#28243c] px-3 py-2"><button onClick={() => setExpanded((value) => !value)} className="text-[10px] text-slate-500">{conversations.length} previous conversations with this file {expanded ? "▲" : "▼"}</button>{expanded && <div className="mt-2 space-y-1">{conversations.map((conversation) => <button key={conversation.id} onClick={() => onLoad(conversation)} className="block w-full truncate px-2 py-1 text-left text-[10px] text-slate-400 hover:bg-[#1a1a2e] hover:text-white"><span>{new Date(conversation.updatedAt).toLocaleDateString()}</span><span className="ml-2 text-slate-600">{conversation.preview || conversation.title}</span></button>)}</div>}</div>;
-};
-
-const AiPanel: React.FC<{
-  messages: AiMessage[]; input: string; setInput: (value: string) => void;
-  onSubmit: (event: React.FormEvent) => void; onClose: () => void;
-  onCopy: (message: AiMessage) => void; copiedId: string | null;
-  onApply: (message: AiMessage) => void; activeFile?: EditorFile; activeContent: string; cursor: CursorPosition; selection: SelectionSnapshot | null; isStreaming: boolean; usage: UsageState; usageExhausted: boolean; onClearHistory: () => void; historyCount: number;
-  conversation?: AiConversationSummary | null; previousConversations?: AiConversationSummary[]; onLoadConversation?: (conversation: AiConversationSummary) => void; onExportConversation?: () => void;
-}> = ({ messages, input, setInput, onSubmit, onClose, onCopy, copiedId, onApply, activeFile, activeContent, cursor, selection, isStreaming, usage, usageExhausted, onClearHistory, historyCount, conversation, previousConversations = [], onLoadConversation, onExportConversation }) => {
-  const [commandIndex, setCommandIndex] = useState(0);
-  const [historyExpanded, setHistoryExpanded] = useState(false);
-  const [contextVisible, setContextVisible] = useState(true);
-  const [commandMenuDismissed, setCommandMenuDismissed] = useState(false);
-  const { announce, liveRegion } = useAnnounce();
-  useEffect(() => setContextVisible(true), [activeFile?.id]);
-  const selectedCode = useMonacoSelection(selection);
-  const selectedBytes = new TextEncoder().encode(selectedCode).length;
-  const selectionIsSmall = selectedBytes > 0 && selectedBytes < 10_000;
-  const isLargeFileOpen = Boolean(activeFile?.isLargeFile && activeFile.openedAnyway);
-  const aiDisabled = (isLargeFileOpen && !selectionIsSmall) || usageExhausted;
-  const largeFileSizeBytes = activeFile?.sizeBytes ?? new TextEncoder().encode(activeContent).length;
-  const commandQuery = input.startsWith("/") ? (input.split(/\s/)[0] || "").toLowerCase() : "";
-  const commandMatches = AI_COMMANDS.filter((command) => command.value.startsWith(commandQuery));
-  useEffect(() => { setCommandMenuDismissed(false); }, [commandQuery]);
-  useEffect(() => { if (commandQuery && commandMatches.length && !commandMenuDismissed) announce(`${commandMatches.length} commands available. Use arrow keys.`); }, [announce, commandMatches.length, commandMenuDismissed, commandQuery]);
-  const visibleMessages = historyExpanded ? messages : messages.slice(-Math.max(1, Math.min(historyCount || messages.length, messages.length)));
-  const aiNotConfigured = messages.some((message) => message.errorCode === "AI_NOT_CONFIGURED");
-  const handleInputKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (commandQuery && commandMatches.length && !commandMenuDismissed) {
-      if (event.key === "ArrowDown") { event.preventDefault(); setCommandIndex((index) => (index + 1) % commandMatches.length); return; }
-      if (event.key === "ArrowUp") { event.preventDefault(); setCommandIndex((index) => (index - 1 + commandMatches.length) % commandMatches.length); return; }
-      if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); const command = commandMatches[commandIndex] || commandMatches[0]; if (command) { setInput(`${command.value} `); setCommandMenuDismissed(true); announce(`${command.label} selected — ${command.description}`); } return; }
-      if (event.key === "Escape" || event.key === "Tab") { if (event.key === "Escape") event.preventDefault(); setCommandMenuDismissed(true); return; }
-    }
-    if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); }
-  };
-  return <aside className="flex w-[320px] shrink-0 flex-col border-l border-[#28243c] bg-[#11111a]">
-    <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[#28243c] px-3"><Zap className={`h-4 w-4 text-purple-400 ${isStreaming ? "animate-pulse" : ""}`} /><span className="font-bold text-white">Devpulse AI</span><span className="ml-auto text-[9px] text-slate-500">This conversation · {conversation?.messageCount ?? messages.length} messages</span>{conversation && <button onClick={onExportConversation} title="Export conversation" className="text-[10px] text-cyan-300">Export ↓</button>}<button onClick={onClearHistory} title="Clear conversation history" className="text-[10px] text-slate-500">Clear</button><button onClick={onClose} className="text-slate-500 hover:text-white"><X className="h-4 w-4" /></button></div>
-    <PreviousConversations conversations={previousConversations} onLoad={(selected) => onLoadConversation?.(selected)} />
-    {isLargeFileOpen && activeFile && <LargeFileAiBanner fileName={activeFile.name} sizeBytes={largeFileSizeBytes} selectionIsSmall={selectionIsSmall} />}
-    <div className="flex-1 space-y-3 overflow-y-auto p-3">{historyCount > 0 && <button onClick={() => setHistoryExpanded((expanded) => !expanded)} className="text-[10px] text-slate-600">[{historyCount} previous messages] {historyExpanded ? "Hide" : "Show"}</button>}{visibleMessages.map((message) => <div key={message.id} className={message.role === "user" ? "ml-6" : "mr-2 border-l-2 border-purple-500 pl-2"}>{message.errorCode === "AI_NOT_CONFIGURED" ? <div role="status" className="rounded border border-amber-400/30 bg-amber-500/10 p-3 text-[11px] text-slate-300"><div className="mb-2 font-semibold text-amber-200">⚙️ AI not configured</div><p>The Devpulse AI service needs an Anthropic API key to work.</p><p className="mt-3 font-medium text-white">For developers:</p><p className="mt-1">Add <code className="text-amber-200">ANTHROPIC_API_KEY</code> to .env</p><p>Get one at console.anthropic.com</p></div> : <div className={message.role === "user" ? "bg-[#5B21B6] p-2 text-white" : "bg-[#191923] p-2 text-slate-300"}>{message.role === "user" && message.command && <span className="mb-1 inline-block bg-purple-300/20 px-1.5 py-0.5 text-[9px] text-purple-200">{message.command}</span>}<div className="whitespace-pre-wrap text-[11px] leading-5">{message.text || (message.streaming ? "Thinking..." : "")}{message.streaming && <span className="ml-1 animate-pulse text-purple-300">▌</span>}{message.streaming && !message.text && <ShimmerLines count={3} className="mt-3 w-4/5" />}</div>{message.role === "assistant" && message.text && !message.streaming && <><div className="mt-2 flex items-center justify-between text-[9px] text-slate-500"><span>{extractCodeLanguage(message.text).toUpperCase()}</span><button onClick={() => onCopy(message)}>{copiedId === message.id ? <Check className="h-3.5 w-3.5 text-green-400" /> : <Copy className="h-3.5 w-3.5" />}</button></div><ApplyPreview message={message} activeFile={activeFile} content={activeContent} cursor={cursor} onApply={(nextContent) => { onApply({ ...message, text: nextContent }); }} /></>}</div>}</div>)}</div>
-    <div className="border-t border-[#28243c] p-3"><ContextIndicator file={activeFile} cursor={cursor} selection={selection} enabled={contextVisible} onClear={() => { setContextVisible(false); window.dispatchEvent(new Event("devpulse-ai-clear-context")); }} />{commandQuery && commandMatches.length > 0 && !commandMenuDismissed && <div id="ai-command-listbox" role="listbox" aria-label="AI commands" className="mb-2 border border-[#44346d] bg-[#161624] p-1">{commandMatches.map((command, index) => <button id={`ai-command-${command.value.slice(1)}`} role="option" aria-selected={index === commandIndex} key={command.value} onClick={() => { setInput(`${command.value} `); setCommandMenuDismissed(true); announce(`${command.label} selected — ${command.description}`); }} className={`flex w-full justify-between px-2 py-1 text-left text-[10px] ${index === commandIndex ? "bg-purple-500/20 text-white" : "text-slate-400"}`}><span>{command.label}</span><span>{command.description}</span></button>)}</div>}<form onSubmit={onSubmit} className="flex items-end gap-2"><textarea aria-label="Ask Devpulse AI" disabled={isStreaming || aiDisabled || usage.status === "unauthenticated"} aria-disabled={isStreaming || aiDisabled || usage.status === "unauthenticated" ? "true" : "false"} aria-describedby={usageExhausted ? "ai-limit-message" : undefined} aria-expanded={Boolean(commandQuery && commandMatches.length && !commandMenuDismissed)} aria-controls="ai-command-listbox" aria-activedescendant={commandQuery && commandMatches.length && !commandMenuDismissed && (commandMatches[commandIndex] || commandMatches[0]) ? `ai-command-${(commandMatches[commandIndex] || commandMatches[0])!.value.slice(1)}` : undefined} value={input} onChange={(event) => { setInput(event.target.value); setCommandIndex(0); setCommandMenuDismissed(false); }} onKeyDown={handleInputKeyDown} rows={2} placeholder={isLargeFileOpen && selectionIsSmall ? "Ask about your selection (small enough for AI)" : isLargeFileOpen ? "AI disabled — select a small section first" : aiNotConfigured ? "AI is not configured — contact admin" : usage.status === "unauthenticated" ? "Sign in again to use Devpulse AI" : usageExhausted ? "Monthly limit reached" : "Ask Devpulse AI anything..."} className="min-w-0 flex-1 resize-none border border-[#332b50] bg-[#0d0d16] p-2 text-[11px] text-white outline-none disabled:opacity-50" /> <button aria-label="Send" disabled={isStreaming || aiDisabled || usage.status === "unauthenticated" || !input.trim()} className="bg-[#7C3AED] p-2 text-white disabled:opacity-40"><Send className="h-4 w-4" /></button></form><div className="mt-2 text-[9px] text-slate-600">/fix /explain /test /comment /refactor /optimize</div><UsageMeter usage={usage} />{commandQuery && commandMatches.length > 0 && !commandMenuDismissed && <div className="sr-only" role="status">{commandMatches.length} commands available. Use arrow keys.</div>}{liveRegion}</div>
-  </aside>;
-};
-
-type RevisionAuthor = { id: string; name: string; avatarUrl: string | null } | null;
-type RevisionSummary = { id: string; version: number; createdAt: string; lineCount: number | null; charCount: number | null; appliedFromAI: boolean; author: RevisionAuthor };
-type RevisionDetail = RevisionSummary & { content: string };
-
-const useRevisionHistory = (fileId?: string) => {
-  const [revisions, setRevisions] = useState<RevisionSummary[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const load = useCallback(async (cursor?: string, append = false) => {
-    if (!fileId) return;
-    setLoading(true);
-    try {
-      const query = new URLSearchParams({ limit: "20", ...(cursor ? { cursor } : {}) });
-      const response = await fetch(`${API_BASE}/v1/files/${fileId}/revisions?${query}`, { credentials: "include" });
-      if (!response.ok) throw new Error("Unable to load revision history");
-      const body = await response.json() as { revisions: RevisionSummary[]; nextCursor: string | null; total: number };
-      setRevisions((previous) => append ? [...previous, ...body.revisions] : body.revisions);
-      setNextCursor(body.nextCursor); setTotal(body.total);
-    } finally { setLoading(false); }
-  }, [fileId]);
-  useEffect(() => { setRevisions([]); setNextCursor(null); void load(); }, [load]);
-  const loadMore = () => { if (nextCursor && !loading) void load(nextCursor, true); };
-  const getRevision = async (revisionId: string): Promise<RevisionDetail> => {
-    const response = await fetch(`${API_BASE}/v1/files/${fileId}/revisions/${revisionId}`, { credentials: "include" });
-    if (!response.ok) throw new Error("Unable to load revision");
-    return (await response.json() as { revision: RevisionDetail }).revision;
-  };
-  return { revisions, nextCursor, total, loading, loadMore, getRevision };
-};
-
-const relativeRevisionTime = (createdAt: string) => {
-  const date = new Date(createdAt);
-  const age = Date.now() - date.getTime();
-  if (age < 24 * 60 * 60 * 1000) return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  if (age < 48 * 60 * 60 * 1000) return "Yesterday";
-  return date.toLocaleDateString([], { month: "short", day: "numeric" });
-};
-
-const RestoreDialog: React.FC<{ revision: RevisionSummary; currentVersion: number; onRestore: () => void; onCancel: () => void }> = ({ revision, currentVersion, onRestore, onCancel }) => (
-  <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-6" role="dialog" aria-modal="true" aria-labelledby="restore-revision-title">
-    <div className="w-full max-w-sm border border-[#44346d] bg-[#161624] p-5 shadow-2xl">
-      <h2 id="restore-revision-title" className="text-sm font-bold text-white">Restore to v{revision.version}?</h2>
-      <p className="mt-3 text-xs leading-5 text-slate-300">Saved by {revision.author?.name || "Unknown"} • {relativeRevisionTime(revision.createdAt)}</p>
-      <p className="mt-2 text-xs leading-5 text-slate-400">This will create a new revision (v{currentVersion + 1}). Current v{currentVersion} will not be deleted.</p>
-      <div className="mt-5 flex justify-end gap-2 text-xs"><button onClick={onCancel} className="px-3 py-2 text-slate-400">Cancel</button><button onClick={onRestore} className="bg-[#7C3AED] px-3 py-2 font-bold text-white">Restore</button></div>
-    </div>
-  </div>
-);
-
-const RevisionHistoryPanel: React.FC<{
-  file: EditorFile; currentContent: string; onClose: () => void; onRestore: (revision: RevisionSummary, content: string) => Promise<void>;
-}> = ({ file, currentContent, onClose, onRestore }) => {
-  const { revisions, nextCursor, total, loading, loadMore, getRevision } = useRevisionHistory(file.apiFileId || file.id);
-  const [preview, setPreview] = useState<RevisionDetail | null>(null);
-  const [restoreTarget, setRestoreTarget] = useState<RevisionSummary | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const currentVersion = file.version;
-  const showPreview = async (revision: RevisionSummary) => { try { setError(null); setPreview(await getRevision(revision.id)); } catch (reason) { setError(reason instanceof Error ? reason.message : "Unable to load revision"); } };
-  if (preview) return <aside className="flex w-[320px] shrink-0 flex-col border-l border-[#28243c] bg-[#11111a]"><div className="flex h-10 shrink-0 items-center gap-2 border-b border-[#28243c] px-3"><button aria-label="Back to revision history" onClick={() => setPreview(null)} className="text-slate-400"><ChevronRight className="h-4 w-4 rotate-180" /></button><span className="font-bold text-white">v{preview.version} preview</span></div><div className="border-b border-[#28243c] px-3 py-2 text-[10px] text-slate-400">{preview.author?.name || "Unknown"} • {relativeRevisionTime(preview.createdAt)}</div><div className="min-h-0 flex-1"><DiffEditor height="100%" language={monacoLanguageForFile(file)} theme="devpulse-dark" original={preview.content} modified={currentContent} options={{ readOnly: true, originalEditable: false, minimap: { enabled: false } }} /></div><div className="flex gap-2 border-t border-[#28243c] p-3"><button onClick={() => setRestoreTarget(preview)} className="flex-1 bg-[#7C3AED] px-2 py-2 text-[10px] font-bold text-white">Restore this version</button><button onClick={() => setPreview(null)} className="px-2 py-2 text-[10px] text-slate-400">Back</button></div>{restoreTarget && <RestoreDialog revision={restoreTarget} currentVersion={currentVersion} onCancel={() => setRestoreTarget(null)} onRestore={() => void onRestore(preview, preview.content)} />}</aside>;
-  return <aside className="flex w-[320px] shrink-0 flex-col border-l border-[#28243c] bg-[#11111a]"><div className="flex h-10 shrink-0 items-center gap-2 border-b border-[#28243c] px-3"><button aria-label="Close revision history" onClick={onClose} className="text-slate-400"><ChevronRight className="h-4 w-4 rotate-180" /></button><span className="font-bold text-white">Revision History</span><span className="ml-auto text-[10px] text-slate-500">{file.name}</span></div><div className="flex items-center justify-between border-b border-[#28243c] px-3 py-2 text-[10px] text-slate-500"><span>{total} revisions</span><span>All • By me</span></div><div className="min-h-0 flex-1 overflow-y-auto p-3">{error && <div className="mb-2 text-[10px] text-red-300">{error}</div>}{loading && revisions.length === 0 ? <ShimmerLines count={6} /> : revisions.length === 0 ? <div className="py-8 text-center text-[10px] text-slate-600">No revisions yet</div> : <div className="space-y-1">{revisions.map((revision, index) => <div key={revision.id} className="group border-b border-[#28243c] py-3"><div className="flex items-center gap-2"><span className="h-2 w-2 rounded-full bg-cyan-300" /><strong className="text-xs text-white">v{revision.version}</strong><span className="text-[10px] text-slate-500">{relativeRevisionTime(revision.createdAt)}</span>{index === 0 && <span className="ml-auto bg-green-400/15 px-1.5 py-0.5 text-[9px] text-green-300">Current</span>}</div><div className="mt-1 pl-4 text-[10px] text-slate-400"><span>{revision.author?.name || "Unknown"}</span><span className="ml-2 text-slate-600">{revision.lineCount ?? 0} lines</span>{revision.appliedFromAI && <span className="ml-2 text-purple-300">AI applied</span>}</div>{index !== 0 && <div className="mt-2 hidden gap-2 pl-4 group-hover:flex"><button onClick={() => void showPreview(revision)} className="text-[10px] text-cyan-300">Preview</button><button onClick={() => setRestoreTarget(revision)} className="text-[10px] text-amber-300">Restore</button></div>}{restoreTarget?.id === revision.id && <RestoreDialog revision={revision} currentVersion={currentVersion} onCancel={() => setRestoreTarget(null)} onRestore={async () => { try { const detail = await getRevision(revision.id); await onRestore(revision, detail.content); setRestoreTarget(null); } catch (reason) { setError(reason instanceof Error ? reason.message : "Unable to restore revision"); } }} />}</div>)}</div>}{nextCursor && <button disabled={loading} onClick={loadMore} className="mt-3 w-full border border-[#332b50] px-3 py-2 text-[10px] text-slate-300 disabled:opacity-50">{loading ? "Loading..." : "Load more revisions"}</button>}</div></aside>;
-};
-
-const ExecutionHistory: React.FC<{ history: ExecutionSummary[]; loading: boolean; fileName: string; onSelect: (execution: ExecutionSummary) => void }> = ({ history, loading, fileName, onSelect }) => <div className="space-y-1"><div className="mb-2 text-[10px] text-slate-500">Execution History <span className="text-slate-700">{fileName}</span></div>{loading ? Array.from({ length: 3 }, (_, index) => <div key={index} className="h-7 animate-pulse bg-[#191923]" />) : history.length === 0 ? <div className="py-3 text-center text-[10px] text-slate-600">No executions yet<span className="block mt-1">Run your code with Ctrl+Enter</span></div> : history.map((execution) => <button key={execution.id} onClick={() => onSelect(execution)} className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-[10px] hover:bg-[#1a1a2e]"><span className={execution.timedOut ? "text-amber-300" : execution.hasError ? "text-red-300" : "text-green-300"}>{execution.timedOut ? "⏱" : execution.hasError ? "✗" : "✓"}</span><span className="text-cyan-300">{execution.language}</span><span className="text-slate-400">{((execution.durationMs || 0) / 1000).toFixed(1)}s</span><span className="text-slate-500">{new Date(execution.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span><span className="ml-auto text-slate-600">{execution.timedOut ? "timeout" : `exit ${execution.exitCode ?? "-"}`}</span></button>)}</div>;
-
-const OutputPanel: React.FC<{
-  outputTab: OutputTab; setOutputTab: (tab: OutputTab) => void; runOutput: string;
-  runExitCode: number | null; isRunning: boolean; elapsedMs?: number; onRun: () => void; onClear: () => void;
-  history: ExecutionSummary[]; historyLoading: boolean; fileName: string; onSelectExecution: (execution: ExecutionSummary) => void;
-}> = ({ outputTab, setOutputTab, runOutput, runExitCode, isRunning, elapsedMs = 0, onRun, onClear, history, historyLoading, fileName, onSelectExecution }) => {
-  const [reconnectAttempted, setReconnectAttempted] = useState(false);
-  const [terminalMessage, setTerminalMessage] = useState("Shell service is not connected yet.");
-  const reconnect = async () => {
-    const result = await reconnectTerminalPreview();
-    setReconnectAttempted(true);
-    setTerminalMessage(result.message);
-  };
-
-  return (
-    <section className="flex h-[176px] shrink-0 flex-col border-t border-[#28243c] bg-[#0d0d16]">
-      <div className="flex h-9 shrink-0 items-center border-b border-[#28243c] px-3">
-        <div className="flex h-full items-center gap-4">
-          {(["terminal", "output", "problems", "history"] as OutputTab[]).map((tab) => (
-            <button key={tab} onClick={() => setOutputTab(tab)} className={`h-full text-[10px] font-bold tracking-wider ${outputTab === tab ? "border-b-2 border-purple-400 text-white" : "text-slate-500"}`}>
-              {tab.toUpperCase()}
-            </button>
-          ))}
-        </div>
-        <div className="ml-auto flex items-center gap-3">
-          <button disabled={isRunning} onClick={onRun} className="flex items-center gap-1 text-[10px] text-cyan-300 disabled:opacity-50">
-            {isRunning ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
-            {isRunning ? "Running" : "Run"}
-          </button>
-          <button onClick={onClear} className="text-[10px] text-slate-500">Clear</button>
-        </div>
-      </div>
-      <div className="min-h-0 flex-1 overflow-auto p-3 text-[11px] leading-5">
-        {outputTab === "history" ? (
-          <ExecutionHistory history={history} loading={historyLoading} fileName={fileName} onSelect={onSelectExecution} />
-        ) : outputTab === "problems" ? (
-          <div className="flex items-center gap-2 text-slate-600"><CircleDot className="h-3.5 w-3.5" />No problems detected</div>
-        ) : outputTab === "output" ? (
-          <div className="text-slate-500">Build and diagnostic output will appear here.</div>
-        ) : (
-          <div className={runExitCode !== null && runExitCode !== 0 ? "text-red-300" : "text-green-300"}>
-            <div className="mb-2 flex items-center gap-3">
-              <span>{terminalMessage}</span>
-              {!reconnectAttempted ? (
-                <button onClick={() => void reconnect()} className="text-cyan-300 underline">Reconnect</button>
-              ) : (
-                <span className="text-slate-400">Commands are not executed in this UI-only terminal.</span>
-              )}
-            </div>
-            {(isRunning || runExitCode !== null) && (
-              <>
-                <div className="mb-1 flex items-center gap-2 text-[10px]">
-                  {runExitCode === null ? <CircleDot className="h-3 w-3 text-slate-500" /> : runExitCode === 0 ? <Check className="h-3 w-3" /> : <CircleX className="h-3 w-3" />}
-                  <span>{isRunning ? `Running... ${(elapsedMs / 1000).toFixed(1)}s` : `Exited with code ${runExitCode} ${runExitCode === 0 ? "✓" : "✗"}`}</span>
-                  {!isRunning && runExitCode !== null && <span>Completed in {(elapsedMs / 1000).toFixed(1)}s</span>}
-                  {isRunning && elapsedMs > 10000 && <span>Still running... (timeout in {Math.max(0, 30 - Math.floor(elapsedMs / 1000))}s)</span>}
-                </div>
-                <pre className="whitespace-pre-wrap"><span className="text-purple-400">$</span> <span className="text-cyan-300">devpulse run</span>{"\n"}{runOutput}{isRunning && <span className="animate-pulse text-cyan-300"> ▌</span>}</pre>
-              </>
-            )}
-          </div>
-        )}
-      </div>
-    </section>
+const readNativeHandle = async (): Promise<NativeEditorHandle | undefined> => {
+  const db = await openNativeHandleDb();
+  const nativeHandle = await new Promise<NativeEditorHandle | undefined>(
+    (resolve, reject) => {
+      const request = db
+        .transaction(NATIVE_HANDLE_STORE, "readonly")
+        .objectStore(NATIVE_HANDLE_STORE)
+        .get(NATIVE_HANDLE_KEY);
+      request.onsuccess = () => resolve(request.result as NativeEditorHandle);
+      request.onerror = () =>
+        reject(request.error || new Error("Unable to restore folder access."));
+    },
   );
+  db.close();
+  return nativeHandle;
 };
 
-type ConflictDetails = { message?: string; lastEditedBy?: string | null; lastEditedAt?: string | null; currentVersion?: number; yourVersion?: number };
+const clearNativeHandle = async (): Promise<void> => {
+  const db = await openNativeHandleDb();
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction(NATIVE_HANDLE_STORE, "readwrite");
+    transaction.objectStore(NATIVE_HANDLE_STORE).delete(NATIVE_HANDLE_KEY);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () =>
+      reject(transaction.error || new Error("Unable to clear folder access."));
+  });
+  db.close();
+};
 
-const ConflictModal: React.FC<{ file: EditorFile; projectId: string; mine: string; details: ConflictDetails; onKeepMine: () => Promise<void>; onKeepTheirs: () => Promise<void>; onClose: () => void; onLoadError: (message: string, retry: () => void) => void }> = ({ file, projectId, mine, details, onKeepMine, onKeepTheirs, onClose, onLoadError }) => {
-  const [serverContent, setServerContent] = useState<string | null>(null);
-  const [serverVersion, setServerVersion] = useState<number | null>(details.currentVersion ?? null);
-  const [compare, setCompare] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    const loadLatest = async () => {
-      try {
-        const response = await fetch(`${API_BASE}/v1/projects/${projectId}/files/${file.apiFileId || file.id}`, { credentials: "include" });
-        if (!response.ok) throw new Error(`Could not load the server version (${response.status}).`);
-        const latest = await response.json() as { content: string; version: number };
-        if (!cancelled) { setServerContent(latest.content); setServerVersion(latest.version); }
-      } catch (error) {
-        if (!cancelled) onLoadError(error instanceof Error ? error.message : "Could not load the server version.", () => void loadLatest());
+const getTextFilesFromDirectory = async (
+  directory: FileSystemDirectoryHandle,
+  parentPath = "",
+): Promise<{ name: string; path: string; content: string }[]> => {
+  const files: { name: string; path: string; content: string }[] = [];
+  const ignoredDirectories = new Set([
+    ".git",
+    ".next",
+    "build",
+    "dist",
+    "node_modules",
+  ]);
+  const directoryEntries = directory as FileSystemDirectoryHandle & {
+    entries: () => AsyncIterableIterator<[string, FileSystemHandle]>;
+  };
+  for await (const [entryName, entry] of directoryEntries.entries()) {
+    const path = [parentPath, entryName].filter(Boolean).join("/");
+    if (entry.kind === "directory") {
+      if (!ignoredDirectories.has(entryName)) {
+        files.push(
+          ...(await getTextFilesFromDirectory(
+            entry as FileSystemDirectoryHandle,
+            path,
+          )),
+        );
       }
-    };
-    void loadLatest();
-    return () => { cancelled = true; };
-  }, [file.apiFileId, file.id, onLoadError, projectId]);
-  const formattedEditedAt = details.lastEditedAt ? new Date(details.lastEditedAt).toLocaleString() : "just now";
-  if (compare && serverContent !== null) return <div className="fixed inset-0 z-50 flex flex-col bg-[#0A0A0F]" role="dialog" aria-modal="true" aria-labelledby="compare-title"><div className="flex items-center justify-between border-b border-[#28243c] px-4 py-3"><h2 id="compare-title" className="text-sm font-bold text-white">Compare save conflict: {file.name}</h2><button onClick={() => setCompare(false)} className="text-xs text-slate-400">Back</button></div><div className="flex min-h-0 flex-1"><div className="flex min-w-0 flex-1 flex-col border-r border-[#28243c]"><div className="px-3 py-2 text-xs text-amber-200">Your version</div><div className="min-h-0 flex-1"><MonacoEditor height="100%" language={monacoLanguageForFile(file)} theme="devpulse-dark" value={mine} options={{ readOnly: true }} /></div><button onClick={() => void onKeepMine()} className="m-3 bg-amber-500/20 px-3 py-2 text-xs text-amber-100">Use this version</button></div><div className="flex min-w-0 flex-1 flex-col"><div className="px-3 py-2 text-xs text-cyan-200">Server version</div><div className="min-h-0 flex-1"><MonacoEditor height="100%" language={monacoLanguageForFile(file)} theme="devpulse-dark" value={serverContent} options={{ readOnly: true }} /></div><button onClick={() => void onKeepTheirs()} className="m-3 bg-cyan-400/15 px-3 py-2 text-xs text-cyan-200">Use this version</button></div></div></div>;
-  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6" role="dialog" aria-modal="true" aria-labelledby="conflict-title"><div className="w-full max-w-lg border border-amber-400/40 bg-[#161624] p-5 shadow-2xl"><h2 id="conflict-title" className="text-sm font-bold text-amber-200">Save Conflict</h2><p className="mt-3 text-xs leading-5 text-slate-300"><strong>{file.name}</strong> was changed by {details.lastEditedBy || "another collaborator"} • {formattedEditedAt}.</p><p className="mt-2 text-xs leading-5 text-slate-400">Your changes and their changes cannot be merged automatically.</p><p className="mt-4 text-xs text-slate-300">Choose what to do:</p><div className="mt-4 flex justify-end gap-2 text-xs"><button onClick={() => void onKeepTheirs()} className="border border-[#332b50] px-3 py-2 text-slate-300">Keep Theirs</button><button disabled={serverContent === null} onClick={() => setCompare(true)} className="border border-[#332b50] px-3 py-2 text-slate-300 disabled:opacity-40">Compare</button><button onClick={() => void onKeepMine()} className="bg-amber-500/20 px-3 py-2 text-amber-100">Keep Mine</button><button onClick={onClose} className="px-3 py-2 text-slate-500">Cancel</button></div>{serverVersion !== null && <div className="mt-3 text-[10px] text-slate-600">Server version: {serverVersion}</div>}</div></div>;
+      continue;
+    }
+
+    if (!isTextEditorFile(entryName)) continue;
+    const file = await (entry as FileSystemFileHandle).getFile();
+    files.push({ name: entryName, path, content: await file.text() });
+  }
+
+  return files;
 };
 
-export const EditorWorkbench: React.FC<{ projectId?: string | null }> = ({ projectId }) => {
-  const { user, isEditorProjectOpen, setIsEditorProjectOpen, editorProjectId, isEditorLoading, editorError, loadEditorProject, loadedProjectName, treeFiles, openFiles, activeFileId, setActiveFileId, fileContents, updateFileContent, updateOpenFileMetadata, saveFileContent, saveLocalFileToProject, openFileInEditor, closeFileFromEditor, createNewFile, deleteFile, loadUserLocalFiles, loadSingleLocalFile, isAiDrawerOpen, setIsAiDrawerOpen, applyDiffToActiveFile: applyDiffToActiveFileRemote, setIsCommandPaletteOpen, addToast } = useApp();
-  const showRetryableApiError = useCallback((title: string, error: unknown, retry: () => void) => {
-    const message = error instanceof Error ? error.message : "The request could not be completed.";
-    addToast({
-      variant: "error",
-      title,
-      message,
-      duration: 0,
-      action: { label: "Retry", onClick: retry },
-    });
-  }, [addToast]);
-  const reportConflictLoadError = useCallback((message: string, retry: () => void) => {
-    showRetryableApiError("Server version unavailable", new Error(message), retry);
-  }, [showRetryableApiError]);
-  const { streamChat } = useAiStream();
-  const editorRef = useRef<EditorHandle | null>(null);
-  const realtimeRef = useRef<RealtimeService | null>(null);
+const getDirectoryForPath = async (
+  root: FileSystemDirectoryHandle,
+  directoryPath: string,
+  create: boolean,
+): Promise<FileSystemDirectoryHandle> => {
+  let current = root;
+  for (const segment of directoryPath.split("/").filter(Boolean)) {
+    current = await current.getDirectoryHandle(segment, { create });
+  }
+  return current;
+};
+
+const writeFileToDirectory = async (
+  root: FileSystemDirectoryHandle,
+  filePath: string,
+  content: string,
+) => {
+  if (!(await ensureWritePermission(root))) return false;
+  const parts = filePath.split("/").filter(Boolean);
+  const parent = await getDirectoryForPath(
+    root,
+    parts.slice(0, -1).join("/"),
+    true,
+  );
+  const fileHandle = await parent.getFileHandle(parts[parts.length - 1]!, {
+    create: true,
+  });
+  const writer = await fileHandle.createWritable();
+  await writer.write(content);
+  await writer.close();
+  return true;
+};
+
+const createDirectoryPath = async (
+  root: FileSystemDirectoryHandle,
+  directoryPath: string,
+) => {
+  if (!(await ensureWritePermission(root))) return false;
+  await getDirectoryForPath(root, directoryPath, true);
+  return true;
+};
+
+const removeFileFromDirectory = async (
+  root: FileSystemDirectoryHandle,
+  filePath: string,
+) => {
+  if (!(await ensureWritePermission(root))) return false;
+  const parts = filePath.split("/").filter(Boolean);
+  const parent = await getDirectoryForPath(
+    root,
+    parts.slice(0, -1).join("/"),
+    false,
+  );
+  await parent.removeEntry(parts[parts.length - 1]!);
+  return true;
+};
+
+const removeDirectoryFromDirectory = async (
+  root: FileSystemDirectoryHandle,
+  directoryPath: string,
+) => {
+  if (!(await ensureWritePermission(root))) return false;
+  const parts = directoryPath.split("/").filter(Boolean);
+  const parent = await getDirectoryForPath(
+    root,
+    parts.slice(0, -1).join("/"),
+    false,
+  );
+  await parent.removeEntry(parts[parts.length - 1]!, { recursive: true });
+  return true;
+};
+
+export const EditorWorkbench: React.FC = () => {
+  const {
+    theme,
+    availableThemes,
+    isClientStorageHydrated,
+    workspaces,
+    setPage,
+    isEditorProjectOpen,
+    setIsEditorProjectOpen,
+    editorProjectId,
+    isEditorLoading,
+    editorError,
+    loadEditorProject,
+    loadedProjectName,
+    setLoadedProjectName,
+    treeFiles,
+    treeFolders,
+    createNewFolder,
+    openFiles,
+    activeFileId,
+    setActiveFileId,
+    updateEditorFileLanguage,
+    fileContents,
+    savedFileContents,
+    updateFileContent,
+    saveFileContent,
+    openFileInEditor,
+    closeFileFromEditor,
+    reorderOpenFiles,
+    closeOtherFilesFromEditor,
+    closeAllFilesFromEditor,
+    renameEditorFile,
+    moveEditorFile,
+    renameEditorFolder,
+    deleteEditorFolder,
+    createNewFile,
+    deleteFile,
+    loadUserLocalFiles,
+    loadSingleLocalFile,
+    closeEditorProject,
+    isFileTreeOpen,
+    setIsFileTreeOpen,
+    isAiDrawerOpen,
+    setIsAiDrawerOpen,
+    isTerminalOpen,
+    setIsTerminalOpen,
+    setIsTerminalFocused,
+    applyDiffToActiveFile,
+    addToast,
+    toasts,
+    removeToast,
+  } = useApp();
+  const huddle = useHuddle();
+  const monacoThemeName = getMonacoThemeName(theme);
+  const shortcutHint = (id: string) =>
+    formatShortcut(getShortcut(id)?.keys ?? []);
+
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("devpulse:editor-ready"));
+  }, []);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
-  const aiAbortRef = useRef<AbortController | null>(null);
-  const [isOutputOpen, setIsOutputOpen] = useState(true);
-  const [isRevisionPanelOpen, setIsRevisionPanelOpen] = useState(false);
-  const [isContributorPanelOpen, setIsContributorPanelOpen] = useState(false);
-  const [contributorCount, setContributorCount] = useState(0);
-  const [outputTab, setOutputTab] = useState<OutputTab>("terminal");
-  const [runOutput, setRunOutput] = useState("Ready. Run the active file to see output.");
-  const [runExitCode, setRunExitCode] = useState<number | null>(null);
-  const [isRunning, setIsRunning] = useState(false);
-  const [executionStartedAt, setExecutionStartedAt] = useState<number | null>(null);
-  const [elapsedMs, setElapsedMs] = useState(0);
-  const executionOutputs = useRef<Record<string, ExecutionOutput>>({});
-  const [executionHistory, setExecutionHistory] = useState<ExecutionSummary[]>([]);
-  const [executionHistoryLoading, setExecutionHistoryLoading] = useState(false);
-  const [cursor, setCursor] = useState<CursorPosition>({ lineNumber: 1, column: 1 });
-  const [selection, setSelection] = useState<SelectionSnapshot | null>(null);
-  const [messages, setMessages] = useState<AiMessage[]>([]);
-  const messagesRef = useRef<AiMessage[]>([]);
-  const previousFileIdRef = useRef<string>("");
-  const [historyCount, setHistoryCount] = useState(0);
-  const [conversation, setConversation] = useState<AiConversationSummary | null>(null);
-  const [previousConversations, setPreviousConversations] = useState<AiConversationSummary[]>([]);
-  const [contextEnabled, setContextEnabled] = useState(true);
-  const [aiInput, setAiInput] = useState("");
-  const [isStreaming, setIsStreaming] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
-  const [contextMenu, setContextMenu] = useState<ContextMenu>(null);
-  const [fileSearch, setFileSearch] = useState("");
-  const [isFileSearchOpen, setIsFileSearchOpen] = useState(false);
+  const [aiQuery, setAiQuery] = useState("");
+  const aiQueryInputRef = useRef<HTMLTextAreaElement>(null);
+  const [isAiLoading, setIsAiLoading] = useState(false);
+  const [aiHistory, setAiHistory] = useState<
+    Array<{ sender: string; text: string; code?: string }>
+  >([]);
   const [isCreatingFile, setIsCreatingFile] = useState(false);
-  const [newFileName, setNewFileName] = useState("");
-  const [saveDialogFileId, setSaveDialogFileId] = useState<string | null>(null);
-  const [newFilePromptId, setNewFilePromptId] = useState<string | null>(null);
-  const [savePromptName, setSavePromptName] = useState("");
-  const [savePromptFolder, setSavePromptFolder] = useState("/src/");
-  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
-  const [truncatedApply, setTruncatedApply] = useState<{ code: string; language: string } | null>(null);
-  const [aiApplyNotice, setAiApplyNotice] = useState<string | null>(null);
-  const [conflict, setConflict] = useState<{ fileId: string; mine: string; details: ConflictDetails } | null>(null);
-  const [conflictedFileIds, setConflictedFileIds] = useState<string[]>([]);
-  const [presenceByFile, setPresenceByFile] = useState<Record<string, { userId: string; name: string }>>({});
-  const [unreadableFiles, setUnreadableFiles] = useState<UnreadableFile[]>([]);
-  const [unreadableExpanded, setUnreadableExpanded] = useState(false);
-  const [unreadableBannerDismissed, setUnreadableBannerDismissed] = useState(false);
-  const [imagePreview, setImagePreview] = useState<ImagePreview | null>(null);
-  const [imageFiles, setImageFiles] = useState<Record<string, File>>({});
-  const [largeFileOverrides, setLargeFileOverrides] = useState<Record<string, boolean>>({});
-  const [isOfflineMode, setIsOfflineMode] = useState(false);
-  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
-  const [sessionRestoreAttempt, setSessionRestoreAttempt] = useState(0);
-  const scrollPositionsRef = useRef<Record<string, number>>({});
-  const cursorPositionsRef = useRef<Record<string, SessionCursorPosition>>({});
-  const lastEmittedCursorRef = useRef<Record<string, string>>({});
-  const latestSessionRef = useRef<SessionState>({ openFiles: [], scrollPositions: {}, cursorPositions: {} });
-  const restoredProjectRef = useRef<string | null>(null);
-  const sessionReadyRef = useRef(false);
-  const activeFile = openFiles.find((file) => file.id === activeFileId) || openFiles[0];
-  const activeContent = activeFile ? fileContents[activeFile.id] || "" : "";
-  const filteredFiles = treeFiles.filter((file) => `${file.name} ${file.path}`.toLowerCase().includes(fileSearch.toLowerCase()));
-  const recentPaths = useRecentFiles(editorProjectId, activeFile);
-  const recentFiles = recentPaths.map((path) => treeFiles.find((file) => file.path === path)).filter((file): file is EditorFile => Boolean(file));
-  const isLargeFile = Boolean(activeFile && (activeFile.sizeBytes ?? new TextEncoder().encode(activeContent).length) > LARGE_FILE_LIMIT);
-  const isLargeFileOpen = Boolean(activeFile?.isLargeFile && activeFile.openedAnyway);
-  const selectedCode = useMonacoSelection(selection);
-  const selectedBytes = new TextEncoder().encode(selectedCode).length;
-  const selectionIsSmall = selectedBytes > 0 && selectedBytes < 10_000;
-  const isLargeFileBlocked = isLargeFile && !largeFileOverrides[activeFile?.id || ""];
-  const { usage, setUsage } = useAIUsage(isAiDrawerOpen);
-  const usageExhausted = usage.status === "loaded" && usage.used >= usage.limit;
-  const { announce: announceProject, liveRegion: projectLiveRegion } = useAnnounce();
-  const loadExecutionHistory = useCallback(async (fileId: string) => {
-    setExecutionHistoryLoading(true);
-    try {
-      const response = await fetch(`${API_BASE}/v1/files/${fileId}/executions?limit=10`, { credentials: "include" });
-      if (!response.ok) throw new Error(`Could not load run history (${response.status}).`);
-      setExecutionHistory((await response.json() as { executions: ExecutionSummary[] }).executions);
-    } catch (error) {
-      setExecutionHistory([]);
-      showRetryableApiError("Run history unavailable", error, () => void loadExecutionHistory(fileId));
-    } finally { setExecutionHistoryLoading(false); }
-  }, [showRetryableApiError]);
-  const handleOutputTabChange = (tab: OutputTab) => { setOutputTab(tab); if (tab === "history" && activeFile?.origin === FileOrigin.API) void loadExecutionHistory(activeFile.apiFileId || activeFile.id); };
-  const selectHistoricalExecution = async (summary: ExecutionSummary) => {
-    try {
-      const response = await fetch(`${API_BASE}/v1/executions/${summary.id}`, { credentials: "include" });
-      if (!response.ok) throw new Error(`Could not load this run (${response.status}).`);
-      const body = await response.json() as { execution: ExecutionOutput & { codeSnapshot: string; createdAt: string } };
-      const execution = { ...body.execution, runAt: body.execution.createdAt };
-      if (activeFile) executionOutputs.current[activeFile.id] = execution;
-      setRunOutput(`Run from ${new Date(execution.createdAt).toLocaleTimeString()}\n\n${execution.stdout || execution.stderr || execution.error || "Process completed with no output."}`);
-      setRunExitCode(execution.exitCode); setElapsedMs(execution.durationMs); setOutputTab("terminal");
-    } catch (error) {
-      showRetryableApiError("Run details unavailable", error, () => void selectHistoricalExecution(summary));
-    }
-  };
-  useEffect(() => {
-    if (!activeFile) return;
-    const saved = executionOutputs.current[activeFile.id];
-    setRunOutput(saved ? `Run from ${saved.runAt ? new Date(saved.runAt).toLocaleTimeString() : "previous run"}\n\n${saved.stdout || saved.stderr || saved.error || "Process completed with no output."}` : "Run your code to see output.");
-    setRunExitCode(saved?.exitCode ?? null); setElapsedMs(saved?.durationMs ?? 0);
-  }, [activeFile?.id]);
-  useEffect(() => { if (isOutputOpen && activeFile?.origin === FileOrigin.API) void loadExecutionHistory(activeFile.apiFileId || activeFile.id); }, [isOutputOpen, activeFile?.id, activeFile?.apiFileId, loadExecutionHistory]);
-
-  const saveSession = useMemo(() => debounce((state: SessionState) => {
-    if (!editorProjectId) return;
-    const apiFiles = state.openFiles.filter((file) => file.origin === FileOrigin.API);
-    if (apiFiles.length === 0) {
-      persistStoredEditorSession(editorProjectId, state);
-      return;
-    }
-    if (typeof window !== "undefined") {
-      persistStoredEditorSession(editorProjectId, state);
-      return;
-    }
-    const saveApiSession = async () => {
-      const response = await fetch(`${API_BASE}/v1/editor/session`, {
-        method: "PUT",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          projectId: editorProjectId,
-          openFileIds: apiFiles.map((file) => file.apiFileId || file.id),
-          activeFileId: state.activeFile?.origin === FileOrigin.API ? state.activeFile.apiFileId || state.activeFile.id : undefined,
-          scrollPositions: state.scrollPositions,
-          cursorPositions: state.cursorPositions,
-        }),
-      });
-      if (!response.ok) throw new Error(`Could not save the editor session (${response.status}).`);
-    };
-    const saveApiSessionWithRetry = async () => {
-      try {
-        await saveApiSession();
-      } catch (error) {
-        showRetryableApiError("Editor session could not be saved", error, () => void saveApiSessionWithRetry());
-      }
-    };
-    void saveApiSessionWithRetry();
-  }, 3000), [editorProjectId, showRetryableApiError]);
-  const emitCurrentCursor = useCallback(() => {
-    const file = latestSessionRef.current.activeFile;
-    if (!file) return;
-    const fileId = file.apiFileId || file.id;
-    const position = cursorPositionsRef.current[fileId];
-    if (!position) return;
-    const realtime = realtimeRef.current;
-    if (!realtime) return;
-    const cursorKey = `${position.line}:${position.col}`;
-    if (lastEmittedCursorRef.current[fileId] === cursorKey) return;
-    realtime.emit("cursor:move", {
-      fileId,
-      userId: sessionStorage.getItem("dp_user_id") ?? "anonymous",
-      position: { line: position.line, column: position.col },
-    });
-    lastEmittedCursorRef.current[fileId] = cursorKey;
-  }, []);
-  const queueSessionSave = useCallback(() => {
-    if (sessionReadyRef.current) saveSession(latestSessionRef.current);
-    emitCurrentCursor();
-  }, [emitCurrentCursor, saveSession]);
-
-  latestSessionRef.current = { openFiles, activeFile, scrollPositions: scrollPositionsRef.current, cursorPositions: cursorPositionsRef.current };
-
-  useEffect(() => {
-    let active = true;
-    void getServices().then(
-      (services) => {
-        if (!active) return;
-        realtimeRef.current = services.realtime;
-        emitCurrentCursor();
-      },
-      (error: unknown) => {
-        console.error("Could not initialize editor realtime services.", error);
-      },
-    );
-    return () => {
-      active = false;
-      realtimeRef.current = null;
-    };
-  }, [emitCurrentCursor]);
-
-  useEffect(() => () => saveSession.cancel(), [saveSession]);
-
-  useEffect(() => {
-    if (!editorProjectId || isEditorLoading || !isEditorProjectOpen || restoredProjectRef.current === editorProjectId) return;
-    restoredProjectRef.current = editorProjectId;
-    let cancelled = false;
-    const restoreSession = async () => {
-      try {
-        const storedSession = readStoredEditorSession(editorProjectId);
-        if (storedSession && storedSession.openFiles.length > 0) {
-          const restoreMatches = storedSession.openFiles
-            .map((file) => treeFiles.find((candidate) => candidate.id === file.id || (candidate.apiFileId && candidate.apiFileId === file.apiFileId) || candidate.path === file.path))
-            .filter((file): file is EditorFile => Boolean(file));
-          if (cancelled) return;
-          openFiles.forEach((file) => closeFileFromEditor(file.id));
-          restoreMatches.forEach((file) => openFileInEditor(file));
-          const active = restoreMatches.find((file) => file.id === storedSession.activeFile?.id || file.path === storedSession.activeFile?.path) || restoreMatches[0];
-          if (active) setActiveFileId(active.id);
-          scrollPositionsRef.current = storedSession.scrollPositions || {};
-          cursorPositionsRef.current = storedSession.cursorPositions || {};
-          sessionReadyRef.current = true;
-          if (restoreMatches.length > 0) {
-            setSessionNotice(`Restored your last browser session (${restoreMatches.length} files, ${active?.name || "file"} active)`);
-            window.setTimeout(() => setSessionNotice(null), 3000);
-          }
-          return;
-        }
-        const response = await fetch(`${API_BASE}/v1/editor/session/${editorProjectId}`, { credentials: "include" });
-        if (!response.ok) throw new Error("Session could not be loaded");
-        const { session } = await response.json() as SessionResponse;
-        if (cancelled) return;
-        if (!session || session.openFileIds.length === 0) {
-          sessionReadyRef.current = true;
-          return;
-        }
-        const results = await Promise.allSettled(session.openFileIds.map(async (fileId) => {
-          const fileResponse = await fetch(`${API_BASE}/v1/projects/${editorProjectId}/files/${fileId}`, { credentials: "include" });
-          if (!fileResponse.ok) throw new Error("File not found");
-          return fileResponse.json() as Promise<{ id?: string; file?: { id: string } }>;
-        }));
-        if (cancelled) return;
-        const loadedIds = results.flatMap((result) => result.status === "fulfilled" ? [result.value.file?.id || result.value.id].filter((id): id is string => Boolean(id)) : []);
-        const loadedFiles = session.openFileIds.map((fileId) => treeFiles.find((file) => (file.apiFileId || file.id) === fileId)).filter((file): file is EditorFile => Boolean(file && file.origin === FileOrigin.API && loadedIds.includes(file.apiFileId || file.id)));
-        openFiles.forEach((file) => closeFileFromEditor(file.id));
-        loadedFiles.forEach((file) => openFileInEditor(file));
-        const active = loadedFiles.find((file) => (file.apiFileId || file.id) === session.activeFileId) || loadedFiles[0];
-        if (active) setActiveFileId(active.id);
-        scrollPositionsRef.current = session.scrollPositions || {};
-        cursorPositionsRef.current = session.cursorPositions || {};
-        sessionReadyRef.current = true;
-        if (loadedFiles.length > 0) {
-          const missing = session.openFileIds.length - loadedFiles.length;
-          setSessionNotice(missing > 0 ? `${missing} of ${session.openFileIds.length} files could not be restored (deleted or moved)` : `Restored your last session (${loadedFiles.length} files, ${active?.name || "file"} active)`);
-          window.setTimeout(() => setSessionNotice(null), 3000);
-        }
-      } catch (error) {
-        sessionReadyRef.current = true;
-        if (!cancelled) {
-          showRetryableApiError("Editor session could not be restored", error, () => {
-            setSessionRestoreAttempt((attempt) => attempt + 1);
-          });
-        }
-      }
-    };
-    void restoreSession();
-    return () => { cancelled = true; };
-  }, [editorProjectId, isEditorLoading, isEditorProjectOpen, sessionRestoreAttempt, showRetryableApiError, treeFiles]);
-
-  useEffect(() => { if (sessionReadyRef.current) queueSessionSave(); }, [openFiles, activeFileId, queueSessionSave]);
-
-  useEffect(() => { if (isEditorLoading || isOfflineMode) return; if (projectId && editorProjectId !== projectId) void loadEditorProject(projectId); else if (!projectId && !editorProjectId) void loadEditorProject(); }, [projectId, editorProjectId, isEditorLoading, isOfflineMode, loadEditorProject]);
-  useEffect(() => {
-    if (!editorProjectId) {
-      setPresenceByFile({});
-      return;
-    }
-
-    let active = true;
-    let unsubscribeCursor: (() => void) | undefined;
-    let unsubscribePresence: (() => void) | undefined;
-    void getServices().then(
-      ({ realtime }) => {
-        if (!active) return;
-        realtimeRef.current = realtime;
-        const currentUserId = sessionStorage.getItem("dp_user_id") ?? user.email;
-        unsubscribeCursor = realtime.on("cursor:move", (payload) => {
-          if (payload.userId === currentUserId) return;
-          setPresenceByFile((previous) => {
-            const next = Object.fromEntries(
-              Object.entries(previous).filter(([, presence]) => presence.userId !== payload.userId),
-            );
-            next[payload.fileId] = { userId: payload.userId, name: payload.userId || "A collaborator" };
-            return next;
-          });
-        });
-        unsubscribePresence = realtime.on("presence:update", (payload) => {
-          if (payload.status !== "offline") return;
-          setPresenceByFile((previous) => Object.fromEntries(
-            Object.entries(previous).filter(([, presence]) => presence.userId !== payload.userId),
-          ));
-        });
-      },
-      (error: unknown) => {
-        console.error("Could not subscribe to editor realtime events.", error);
-      },
-    );
-    return () => {
-      active = false;
-      unsubscribeCursor?.();
-      unsubscribePresence?.();
-      setPresenceByFile({});
-    };
-  }, [editorProjectId, user.email]);
-  useEffect(() => { if (!isEditorLoading && isEditorProjectOpen) announceProject(`Project loaded. ${treeFiles.length} files available.`); }, [isEditorLoading, isEditorProjectOpen, treeFiles.length, announceProject]);
-  useEffect(() => { messagesRef.current = messages; }, [messages]);
-  const cacheAiMessages = (fileId: string, nextMessages: AiMessage[]) => { localStorage.setItem(`dp-ai-history-${fileId}`, JSON.stringify(nextMessages.slice(-20))); };
-  const dbMessageToUi = (message: AiDbMessage): AiMessage => ({ id: message.id, role: message.role === "USER" ? "user" : "assistant", text: message.content, command: AI_COMMANDS.some((command) => command.value === message.command) ? message.command as AiCommand : undefined, fileId: activeFile?.id });
-  const mergeAiHistory = (localMessages: AiMessage[], dbMessages: AiDbMessage[]) => {
-    const merged = [...dbMessages.slice().reverse().map(dbMessageToUi), ...localMessages];
-    const seen = new Set<string>();
-    return merged.filter((message) => { const key = `${message.role}:${message.text}`; if (seen.has(key)) return false; seen.add(key); return true; }).slice(-20);
-  };
-  const persistAiMessage = async (conversationId: string, message: AiMessage, tokensUsed?: number) => {
-    const response = await fetch(`${API_BASE}/v1/ai/conversations/${conversationId}/messages`, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role: message.role, content: message.text, command: message.command, tokensUsed, hasCode: message.role === "assistant" && message.text.includes("```"), codeLanguage: message.role === "assistant" ? extractCodeLanguage(message.text) : undefined }) });
-    if (!response.ok) throw new Error(`Could not save AI conversation (${response.status}).`);
-  };
-  const persistAiMessageWithRetry = async (conversationId: string, message: AiMessage, tokensUsed?: number) => {
-    try {
-      await persistAiMessage(conversationId, message, tokensUsed);
-    } catch (error) {
-      showRetryableApiError("AI history could not be saved", error, () => void persistAiMessageWithRetry(conversationId, message, tokensUsed));
-    }
-  };
-  const syncAiHistory = async (fileId: string, localMessages: AiMessage[]) => {
-    try {
-      const conversationResponse = await fetch(`${API_BASE}/v1/ai/conversations?fileId=${encodeURIComponent(fileId)}`, { credentials: "include" });
-      if (!conversationResponse.ok) throw new Error(`Could not load AI history (${conversationResponse.status}).`);
-      const conversationBody = await conversationResponse.json() as { conversation: AiConversationSummary };
-      setConversation(conversationBody.conversation);
-      const previousResponse = await fetch(`${API_BASE}/v1/ai/conversations?fileId=${encodeURIComponent(fileId)}&all=true`, { credentials: "include" });
-      if (!previousResponse.ok) throw new Error(`Could not load previous AI conversations (${previousResponse.status}).`);
-      setPreviousConversations(((await previousResponse.json()) as { conversations: AiConversationSummary[] }).conversations.filter((item) => item.id !== conversationBody.conversation.id));
-      const messagesResponse = await fetch(`${API_BASE}/v1/ai/conversations/${conversationBody.conversation.id}/messages?limit=20`, { credentials: "include" });
-      if (!messagesResponse.ok) throw new Error(`Could not load AI messages (${messagesResponse.status}).`);
-      const dbMessages = ((await messagesResponse.json()) as { messages: AiDbMessage[] }).messages;
-      const merged = mergeAiHistory(localMessages, dbMessages);
-      setMessages(merged); setHistoryCount(merged.length); cacheAiMessages(fileId, merged);
-      const dbKeys = new Set(dbMessages.map((message) => `${message.role === "USER" ? "user" : "assistant"}:${message.content}`));
-      await Promise.all(localMessages.filter((message) => !message.streaming && !dbKeys.has(`${message.role}:${message.text}`)).map((message) => persistAiMessageWithRetry(conversationBody.conversation.id, message)));
-    } catch (error) {
-      showRetryableApiError("AI history could not be synchronized", error, () => void syncAiHistory(fileId, localMessages));
-    }
-  };
-  useEffect(() => () => { if (previousFileIdRef.current) localStorage.setItem(`dp-ai-history-${previousFileIdRef.current}`, JSON.stringify(messagesRef.current.slice(-20))); }, []);
-  useEffect(() => { const clearContext = () => setContextEnabled(false); window.addEventListener("devpulse-ai-clear-context", clearContext); return () => window.removeEventListener("devpulse-ai-clear-context", clearContext); }, []);
-  useEffect(() => {
-    const previousFileId = previousFileIdRef.current;
-    if (previousFileId && previousFileId !== activeFileId) localStorage.setItem(`dp-ai-history-${previousFileId}`, JSON.stringify(messagesRef.current.slice(-20)));
-    previousFileIdRef.current = activeFileId;
-    setSelection(editorRef.current?.getSelection() || null); setContextEnabled(true);
-    if (!activeFileId) { setMessages([]); setHistoryCount(0); return; }
-    try { const stored = JSON.parse(localStorage.getItem(`dp-ai-history-${activeFileId}`) || "[]") as AiMessage[]; setMessages(stored); setHistoryCount(stored.length); if (activeFile?.origin === FileOrigin.API) void syncAiHistory(activeFile.apiFileId || activeFile.id, stored); } catch { setMessages([]); setHistoryCount(0); }
-  }, [activeFileId]);
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.altKey && event.key.toLowerCase() === "h" && activeFile?.origin === FileOrigin.API) { event.preventDefault(); setIsContributorPanelOpen(false); setIsAiDrawerOpen(false); setIsRevisionPanelOpen((open) => !open); return; }
-      if (!(event.ctrlKey || event.metaKey)) return;
-      if (event.shiftKey && event.key.toLowerCase() === "p") { event.preventDefault(); setIsCommandPaletteOpen(true); return; }
-      if (event.key.toLowerCase() === "s") { event.preventDefault(); if (activeFile?.modified) void saveActiveFile(); }
-      else if (event.key.toLowerCase() === "p") { event.preventDefault(); setIsFileSearchOpen(true); }
-      else if (event.key === "`") { event.preventDefault(); setIsOutputOpen((open) => !open); }
-      else if (event.key.toLowerCase() === "i") { event.preventDefault(); setIsContributorPanelOpen(false); setIsRevisionPanelOpen(false); setIsAiDrawerOpen((open) => !open); }
-      else if (event.key === "/") { event.preventDefault(); editorRef.current?.trigger("keyboard", "editor.action.commentLine", null); }
-    };
-    window.addEventListener("keydown", onKeyDown); return () => window.removeEventListener("keydown", onKeyDown);
+  const [newFileNameInput, setNewFileNameInput] = useState("");
+  const [newFileNameError, setNewFileNameError] = useState("");
+  const [isCreatingFolder, setIsCreatingFolder] = useState(false);
+  const [newFolderNameInput, setNewFolderNameInput] = useState("");
+  const [newFolderNameError, setNewFolderNameError] = useState("");
+  const [aiPanelWidth, setAiPanelWidth] = useState(280);
+  const [explorerWidth, setExplorerWidth] = useState(256);
+  const [isResizingAiPanel, setIsResizingAiPanel] = useState(false);
+  const [isResizingExplorer, setIsResizingExplorer] = useState(false);
+  const [explorerFilter, setExplorerFilter] = useState("");
+  const [pinnedTabs, setPinnedTabs] = useState<string[]>([]);
+  const [tabMenu, setTabMenu] = useState<{
+    fileId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [explorerMenu, setExplorerMenu] = useState<{
+    type: "file" | "folder" | "root";
+    fileId?: string;
+    path?: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const explorerMenuRef = useRef<HTMLDivElement>(null);
+  const [treeClipboard, setTreeClipboard] = useState<{
+    type: "file" | "folder";
+    path: string;
+    operation: "copy" | "cut";
+  } | null>(null);
+  const [renamingFolderPath, setRenamingFolderPath] = useState<string | null>(null);
+  const [terminalWorkingFolder, setTerminalWorkingFolder] = useState("");
+  const [renameValue, setRenameValue] = useState("");
+  const [renamingFileId, setRenamingFileId] = useState<string | null>(null);
+  const [isSplitEditor, setIsSplitEditor] = useState(false);
+  const [isZenMode, setIsZenMode] = useState(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isNotificationCenterOpen, setIsNotificationCenterOpen] = useState(false);
+  const [isBreadcrumbMenuOpen, setIsBreadcrumbMenuOpen] = useState(false);
+  const [editorCursor, setEditorCursor] = useState({ line: 1, column: 1 });
+  const [editorSelectionCount, setEditorSelectionCount] = useState(0);
+  const [editorContentLeft, setEditorContentLeft] = useState(64);
+  const [editorDocumentStats, setEditorDocumentStats] = useState({
+    lines: 1,
+    chars: 0,
   });
-  useEffect(() => { const closeMenu = () => setContextMenu(null); window.addEventListener("click", closeMenu); return () => window.removeEventListener("click", closeMenu); }, []);
-  const closeEditorFile = (fileId: string) => {
-    const closingLastTab = openFiles.length === 1 && openFiles[0]?.id === fileId;
-    closeFileFromEditor(fileId);
-    if (closingLastTab && editorProjectId) {
-      saveSession.cancel();
-      if (typeof window !== "undefined") {
-        window.localStorage.removeItem(localEditorSessionKey(editorProjectId));
+  const [editorSettings, setEditorSettings] = useState({
+    fontSize: 12,
+    lineHeight: 20,
+    tabSize: 2,
+    minimap: false,
+    wordWrap: true,
+    fontFamily: "JetBrains Mono",
+    density: "comfortable" as "comfortable" | "compact",
+  });
+  const [selectedFolder, setSelectedFolder] = useState("");
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [runOutput, setRunOutput] = useState<string | null>(null);
+  const [isRunningCode, setIsRunningCode] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [fsNotice, setFsNotice] = useState<string | null>(null);
+  const [pendingNativeOperations, setPendingNativeOperations] = useState<
+    PendingNativeOperation[]
+  >([]);
+  const [draftFileIds, setDraftFileIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [renameError, setRenameError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [nativeHandle, setNativeHandle] = useState<NativeEditorHandle | null>(
+    null,
+  );
+  const [isClosePromptOpen, setIsClosePromptOpen] = useState(false);
+  const [isChangesOpen, setIsChangesOpen] = useState(false);
+  const [isEditorHintDismissed, setIsEditorHintDismissed] = useState(false);
+  const [isLanguagePickerOpen, setIsLanguagePickerOpen] = useState(false);
+  const [isStatusLanguagePickerOpen, setIsStatusLanguagePickerOpen] = useState(false);
+  const [statusLanguageSearch, setStatusLanguageSearch] = useState("");
+  const [statusLanguageHighlight, setStatusLanguageHighlight] = useState(0);
+  const [statusLanguageMenuPosition, setStatusLanguageMenuPosition] = useState({
+    bottom: 0,
+    left: 0,
+    maxHeight: 320,
+  });
+  const [searchMode, setSearchMode] = useState<EditorSearchMode>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [findResult, setFindResult] = useState<FindResult>({
+    matches: [],
+    index: -1,
+    error: null,
+  });
+  const [findMatchCase, setFindMatchCase] = useState(false);
+  const [findWholeWord, setFindWholeWord] = useState(false);
+  const [findUseRegex, setFindUseRegex] = useState(false);
+  const [isReplaceOpen, setIsReplaceOpen] = useState(false);
+  const [replaceQuery, setReplaceQuery] = useState("");
+  const [findInSelection, setFindInSelection] = useState(false);
+  const [findSelectionRange, setFindSelectionRange] = useState<{
+    start: number;
+    end: number;
+  } | null>(null);
+  const [findHistoryTick, setFindHistoryTick] = useState(0);
+  const [initialFindCursor, setInitialFindCursor] = useState(0);
+  const [quickOpenSelection, setQuickOpenSelection] = useState(0);
+  const [pendingSearchJump, setPendingSearchJump] = useState<{
+    fileId: string;
+    line: number;
+    column: number;
+  } | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const languagePickerRef = useRef<HTMLDivElement>(null);
+  const statusLanguagePickerRef = useRef<HTMLDivElement>(null);
+  const statusLanguageTriggerRef = useRef<HTMLButtonElement>(null);
+  const statusLanguageSearchRef = useRef<HTMLInputElement>(null);
+  const statusLanguageOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const firstLanguageOptionRef = useRef<HTMLButtonElement>(null);
+  const aiPanelResizeStartRef = useRef<{ pointerX: number; width: number } | null>(
+    null,
+  );
+  const explorerResizeStartRef = useRef<{ pointerX: number; width: number } | null>(
+    null,
+  );
+  const replaceInputRef = useRef<HTMLInputElement>(null);
+  const monacoEditorRef = useRef<Parameters<OnMount>[0] | null>(null);
+  const monacoRef = useRef<Monaco | null>(null);
+  const focusCreatedFileRef = useRef(false);
+  const monacoFindDecorationsRef = useRef<string[]>([]);
+  const saveFileRef = useRef<() => void>(() => undefined);
+  const runCodeRef = useRef<() => void>(() => undefined);
+  const openFolderRef = useRef<() => void>(() => undefined);
+  const findControllerRef = useRef<FindController | null>(null);
+  const replaceUndoRef = useRef<{
+    fileId: string;
+    before: string;
+    after: string;
+  } | null>(null);
+  if (!findControllerRef.current) {
+    findControllerRef.current = new FindController();
+  }
+
+  useEffect(() => {
+    try {
+      setIsEditorHintDismissed(
+        window.localStorage.getItem("devpulse-editor-hint-dismissed") ===
+          "true",
+      );
+    } catch (error) {
+      console.error("Unable to restore editor hint preference.", error);
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem("devpulse-ide-layout");
+      if (!stored) return;
+      const layout = JSON.parse(stored) as {
+        aiPanelWidth?: number;
+        aiPanelWidthVersion?: number;
+        explorerWidth?: number;
+        editorSettings?: typeof editorSettings;
+        pinnedTabs?: string[];
+      };
+      if (typeof layout.aiPanelWidth === "number") {
+        setAiPanelWidth(
+          layout.aiPanelWidthVersion !== 1 && layout.aiPanelWidth > 420
+            ? 280
+            : Math.max(275, Math.min(520, layout.aiPanelWidth)),
+        );
       }
-      void deleteEditorSessionWithRetry(editorProjectId);
-      sessionReadyRef.current = false;
+      if (typeof layout.explorerWidth === "number") {
+        setExplorerWidth(Math.max(180, Math.min(360, layout.explorerWidth)));
+      }
+      if (layout.editorSettings) {
+        setEditorSettings((current) => ({ ...current, ...layout.editorSettings }));
+      }
+      if (Array.isArray(layout.pinnedTabs)) setPinnedTabs(layout.pinnedTabs);
+    } catch (error) {
+      console.error("Unable to restore IDE layout preferences.", error);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isClientStorageHydrated) return;
+    try {
+      window.localStorage.setItem(
+        "devpulse-ide-layout",
+        JSON.stringify({
+          aiPanelWidth,
+          aiPanelWidthVersion: 1,
+          explorerWidth,
+          editorSettings,
+          pinnedTabs,
+        }),
+      );
+    } catch (error) {
+      console.error("Unable to save IDE layout preferences.", error);
+    }
+  }, [aiPanelWidth, editorSettings, explorerWidth, isClientStorageHydrated, pinnedTabs]);
+
+  useEffect(() => {
+    const handleEditorAction = (event: Event) => {
+      const action = (event as CustomEvent<string>).detail;
+      if (action === "quick-open") {
+        setSearchQuery("");
+        setQuickOpenSelection(0);
+        setSearchMode("quick-open");
+        window.requestAnimationFrame(() => searchInputRef.current?.focus());
+      } else if (action === "settings") {
+        setIsSettingsOpen(true);
+      } else if (action === "shortcuts") {
+        window.dispatchEvent(new CustomEvent("devpulse:open-shortcuts"));
+      } else if (action === "zen") {
+        setIsZenMode((current) => !current);
+      } else if (action === "terminal") {
+        setIsTerminalOpen((current) => !current);
+      } else if (action === "run") {
+        runCodeRef.current();
+      }
+    };
+    const closeTopmost = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== "editor") return;
+      if (isLanguagePickerOpen) setIsLanguagePickerOpen(false);
+      else if (isStatusLanguagePickerOpen) setIsStatusLanguagePickerOpen(false);
+      else if (tabMenu) setTabMenu(null);
+      else if (isClosePromptOpen) setIsClosePromptOpen(false);
+      else if (isChangesOpen) setIsChangesOpen(false);
+      else if (isSettingsOpen) setIsSettingsOpen(false);
+      else if (isNotificationCenterOpen) setIsNotificationCenterOpen(false);
+      else if (isBreadcrumbMenuOpen) setIsBreadcrumbMenuOpen(false);
+      else if (searchMode !== null) setSearchMode(null);
+    };
+    window.addEventListener("devpulse:editor-action", handleEditorAction);
+    window.addEventListener("devpulse:close-topmost", closeTopmost);
+    return () => {
+      window.removeEventListener("devpulse:editor-action", handleEditorAction);
+      window.removeEventListener("devpulse:close-topmost", closeTopmost);
+    };
+  });
+
+  const dismissEditorHint = (permanently = false) => {
+    if (permanently) {
+      try {
+        window.localStorage.setItem("devpulse-editor-hint-dismissed", "true");
+      } catch (error) {
+        console.error("Unable to save editor hint preference.", error);
+      }
+    }
+    setIsEditorHintDismissed(true);
+  };
+
+  useEffect(() => {
+    if (!isResizingAiPanel) return;
+
+    const handlePointerMove = (event: PointerEvent) => {
+      const start = aiPanelResizeStartRef.current;
+      if (!start) return;
+      setAiPanelWidth(
+        Math.max(
+          275,
+          Math.min(
+            Math.min(520, window.innerWidth * 0.5),
+            start.width + start.pointerX - event.clientX,
+          ),
+        ),
+      );
+    };
+    const handlePointerUp = () => {
+      aiPanelResizeStartRef.current = null;
+      setIsResizingAiPanel(false);
+    };
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+    };
+  }, [isResizingAiPanel]);
+
+  useEffect(() => {
+    if (!isResizingExplorer) return;
+    const handlePointerMove = (event: PointerEvent) => {
+      const start = explorerResizeStartRef.current;
+      if (!start) return;
+      setExplorerWidth(
+        Math.max(180, Math.min(360, start.width + event.clientX - start.pointerX)),
+      );
+    };
+    const handlePointerUp = () => {
+      explorerResizeStartRef.current = null;
+      setIsResizingExplorer(false);
+    };
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+    };
+  }, [isResizingExplorer]);
+
+  const selectEditorLanguage = (language: string) => {
+    const model = monacoEditorRef.current?.getModel();
+    if (model && monacoRef.current) {
+      monacoRef.current.editor.setModelLanguage(
+        model,
+        getMonacoLanguageId(language),
+      );
+    }
+    if (activeFile) updateEditorFileLanguage(activeFile.id, language);
+    setIsLanguagePickerOpen(false);
+    monacoEditorRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (!isLanguagePickerOpen) return;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !languagePickerRef.current?.contains(event.target)
+      ) {
+        setIsLanguagePickerOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setIsLanguagePickerOpen(false);
+    };
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isLanguagePickerOpen]);
+
+  const activeFile =
+    openFiles.find((f) => f.id === activeFileId) || openFiles[0];
+  const activeFileIdForFocus = activeFile?.id;
+  const focusCreatedFileEditor = useCallback(() => {
+    const editor = monacoEditorRef.current;
+    const model = editor?.getModel();
+    const expectedPath = activeFile?.path.replace(/\\/g, "/");
+    if (
+      !focusCreatedFileRef.current ||
+      !editor ||
+      !model ||
+      !expectedPath ||
+      !model.uri.path.endsWith(expectedPath)
+    ) {
+      return;
+    }
+    editor.focus();
+    editor.setPosition({ lineNumber: 1, column: 1 });
+    focusCreatedFileRef.current = false;
+  }, [activeFile?.path]);
+
+  useEffect(() => {
+    if (!activeFileIdForFocus || !focusCreatedFileRef.current) return;
+    const frame = window.requestAnimationFrame(focusCreatedFileEditor);
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeFileIdForFocus, focusCreatedFileEditor]);
+
+  const filteredStatusLanguages = useMemo(() => {
+    const query = statusLanguageSearch.trim().toLowerCase();
+    return EDITOR_LANGUAGES.filter((language) =>
+      language.name.toLowerCase().includes(query),
+    );
+  }, [statusLanguageSearch]);
+  const openStatusLanguagePicker = () => {
+    if (isStatusLanguagePickerOpen) {
+      setIsStatusLanguagePickerOpen(false);
+      return;
+    }
+    const triggerRect = statusLanguageTriggerRef.current?.getBoundingClientRect();
+    if (triggerRect) {
+      setStatusLanguageMenuPosition({
+        bottom: window.innerHeight - triggerRect.top + 6,
+        left: Math.max(
+          8,
+          Math.min(triggerRect.left, window.innerWidth - 228),
+        ),
+        maxHeight: Math.max(120, Math.min(320, triggerRect.top - 16)),
+      });
+    }
+    const currentIndex = EDITOR_LANGUAGES.findIndex(
+      (language) => language.id === activeFile?.language,
+    );
+    setStatusLanguageSearch("");
+    setStatusLanguageHighlight(Math.max(0, currentIndex));
+    setIsStatusLanguagePickerOpen((open) => !open);
+  };
+  const moveStatusLanguageHighlight = (offset: number) => {
+    if (!filteredStatusLanguages.length) return;
+    setStatusLanguageHighlight((current) => {
+      const next =
+        (current + offset + filteredStatusLanguages.length) %
+        filteredStatusLanguages.length;
+      window.requestAnimationFrame(() =>
+        statusLanguageOptionRefs.current[next]?.scrollIntoView({
+          block: "nearest",
+        }),
+      );
+      return next;
+    });
+  };
+  const handleStatusLanguageKeyDown = (
+    event: React.KeyboardEvent<HTMLInputElement>,
+  ) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      moveStatusLanguageHighlight(event.key === "ArrowDown" ? 1 : -1);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const language = filteredStatusLanguages[statusLanguageHighlight];
+      if (language && activeFile) {
+        selectEditorLanguage(language.id);
+        setIsStatusLanguagePickerOpen(false);
+      }
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      setIsStatusLanguagePickerOpen(false);
     }
   };
-  const deleteEditorSessionWithRetry = async (projectId: string) => {
+  useEffect(() => {
+    if (!isStatusLanguagePickerOpen) return;
+    statusLanguageSearchRef.current?.focus();
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !statusLanguagePickerRef.current?.contains(event.target)
+      ) {
+        setIsStatusLanguagePickerOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setIsStatusLanguagePickerOpen(false);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isStatusLanguagePickerOpen]);
+  useEffect(() => {
+    if (statusLanguageHighlight >= filteredStatusLanguages.length) {
+      setStatusLanguageHighlight(Math.max(0, filteredStatusLanguages.length - 1));
+    }
+  }, [filteredStatusLanguages.length, statusLanguageHighlight]);
+  const sortedOpenFiles = useMemo(
+    () =>
+      [...openFiles].sort(
+        (first, second) =>
+          Number(pinnedTabs.includes(second.id)) -
+          Number(pinnedTabs.includes(first.id)),
+      ),
+    [openFiles, pinnedTabs],
+  );
+  const currentCode = activeFile ? fileContents[activeFile.id] || "" : "";
+  const activeFileChanges = activeFile
+    ? getLineChanges(savedFileContents[activeFile.id] || "", currentCode)
+    : { changedLines: new Map<number, ChangedLineKind>(), removedAtLine: null };
+  const dirtyFiles = treeFiles.filter(
+    (file) => file.isDirty || draftFileIds.has(file.id),
+  );
+  const activeFileMatches = findResult.matches;
+  const activeFileMatchIndex = findResult.index;
+  const activeFileMatch = activeFileMatches[activeFileMatchIndex] ?? null;
+  const workspaceSearchMatches = useMemo<WorkspaceSearchMatch[]>(() => {
+    if (searchMode !== "workspace" || !searchQuery.trim()) return [];
+
+    const matches: WorkspaceSearchMatch[] = [];
+    const query = searchQuery.trim().toLowerCase();
+    for (const file of treeFiles) {
+      const content = fileContents[file.id] || "";
+      const lines = content.split("\n");
+      for (let line = 0; line < lines.length; line++) {
+        const text = lines[line] || "";
+        const normalizedText = text.toLowerCase();
+        let column = normalizedText.indexOf(query);
+        while (column !== -1) {
+          matches.push({ file, line, column, text });
+          column = normalizedText.indexOf(query, column + query.length);
+        }
+      }
+    }
+    return matches;
+  }, [fileContents, searchMode, searchQuery, treeFiles]);
+  const quickOpenItems = useMemo(() => {
+    if (searchMode !== "quick-open") return [];
+    const query = searchQuery.trim().toLowerCase();
+    return [
+      ...treeFiles
+        .filter((file) => file.path.toLowerCase().includes(query))
+        .map((file) => ({ kind: "file" as const, path: file.path, file })),
+      ...treeFolders
+        .filter((path) => path.toLowerCase().includes(query))
+        .map((path) => ({ kind: "folder" as const, path })),
+    ].sort((first, second) => first.path.localeCompare(second.path));
+  }, [searchMode, searchQuery, treeFiles, treeFolders]);
+
+  useEffect(() => {
+    if (searchMode) searchInputRef.current?.focus();
+  }, [searchMode]);
+
+  useEffect(() => {
+    if (searchMode !== "file") {
+      setFindResult({ matches: [], index: -1, error: null });
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const controller = findControllerRef.current!;
+      controller.setSelection(findInSelection ? findSelectionRange : null);
+      setFindResult(
+        controller.search(currentCode, searchQuery, initialFindCursor),
+      );
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [
+    currentCode,
+    findHistoryTick,
+    findInSelection,
+    findSelectionRange,
+    findMatchCase,
+    findUseRegex,
+    findWholeWord,
+    initialFindCursor,
+    searchMode,
+    searchQuery,
+  ]);
+
+  useEffect(() => {
+    if (
+      !pendingSearchJump ||
+      pendingSearchJump.fileId !== activeFile?.id ||
+      !monacoEditorRef.current
+    ) {
+      return;
+    }
+    const editor = monacoEditorRef.current;
+    const model = editor.getModel();
+    if (!model) return;
+    const lineStart =
+      currentCode.split("\n").slice(0, pendingSearchJump.line).join("\n")
+        .length + (pendingSearchJump.line > 0 ? 1 : 0);
+    const selectionStart = lineStart + pendingSearchJump.column;
+    const selectionEnd = Math.min(
+      selectionStart + searchQuery.length,
+      currentCode.length,
+    );
+    const start = model.getPositionAt(selectionStart);
+    const end = model.getPositionAt(selectionEnd);
+    editor.focus();
+    editor.setSelection({
+      startLineNumber: start.lineNumber,
+      startColumn: start.column,
+      endLineNumber: end.lineNumber,
+      endColumn: end.column,
+    });
+    editor.revealPositionInCenter(start);
+    setPendingSearchJump(null);
+  }, [activeFile?.id, currentCode, pendingSearchJump, searchQuery]);
+
+  useEffect(() => {
+    const editor = monacoEditorRef.current;
+    const model = editor?.getModel();
+    if (!editor || !model) return;
+    const decorations: MonacoDecoration[] = [];
+    if (searchMode === "file") {
+      activeFileMatches.forEach((match, index) => {
+        const start = model.getPositionAt(match.start);
+        const end = model.getPositionAt(match.end);
+        decorations.push({
+          range: {
+            startLineNumber: start.lineNumber,
+            startColumn: start.column,
+            endLineNumber: end.lineNumber,
+            endColumn: end.column,
+          },
+          options: {
+            inlineClassName:
+              index === activeFileMatchIndex
+                ? "editor-find-match-active"
+                : "editor-find-match",
+          },
+        });
+      });
+    }
+    activeFileChanges.changedLines.forEach((kind, lineIndex) => {
+      const lineNumber = lineIndex + 1;
+      if (lineNumber > model.getLineCount()) return;
+      decorations.push({
+        range: {
+          startLineNumber: lineNumber,
+          startColumn: 1,
+          endLineNumber: lineNumber,
+          endColumn: 1,
+        },
+        options: {
+          glyphMarginClassName:
+            kind === "added" ? "editor-glyph-added" : "editor-glyph-modified",
+        },
+      });
+    });
+    if (
+      activeFileChanges.removedAtLine !== null &&
+      activeFileChanges.removedAtLine < model.getLineCount()
+    ) {
+      const lineNumber = activeFileChanges.removedAtLine + 1;
+      decorations.push({
+        range: {
+          startLineNumber: lineNumber,
+          startColumn: 1,
+          endLineNumber: lineNumber,
+          endColumn: 1,
+        },
+        options: { glyphMarginClassName: "editor-glyph-removed" },
+      });
+    }
+    monacoFindDecorationsRef.current = editor.deltaDecorations(
+      monacoFindDecorationsRef.current,
+      decorations,
+    );
+    if (searchMode === "file" && activeFileMatch) {
+      const start = model.getPositionAt(activeFileMatch.start);
+      const end = model.getPositionAt(activeFileMatch.end);
+      editor.setSelection({
+        startLineNumber: start.lineNumber,
+        startColumn: start.column,
+        endLineNumber: end.lineNumber,
+        endColumn: end.column,
+      });
+      editor.revealPositionInCenter(start);
+    }
+  }, [
+    activeFileChanges.changedLines,
+    activeFileChanges.removedAtLine,
+    activeFileMatch,
+    activeFileMatchIndex,
+    activeFileMatches,
+    searchMode,
+  ]);
+
+  const openFileFind = useCallback(() => {
+    if (searchMode === "file") {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+      return;
+    }
+    const editor = monacoEditorRef.current;
+    const model = editor?.getModel();
+    const selection = editor?.getSelection();
+    const selectionStart =
+      model && selection ? model.getOffsetAt(selection.getStartPosition()) : 0;
+    const selectionEnd =
+      model && selection ? model.getOffsetAt(selection.getEndPosition()) : 0;
+    const selectedText =
+      model && selection && selectionEnd > selectionStart
+        ? model.getValueInRange(selection)
+        : "";
+    const selectedRange =
+      selectionEnd > selectionStart
+        ? { start: selectionStart, end: selectionEnd }
+        : null;
+    setFindSelectionRange(selectedRange);
+    findControllerRef.current!.open(
+      selectedText,
+      findInSelection ? selectedRange : null,
+    );
+    setInitialFindCursor(selectionStart);
+    setSearchQuery(selectedText);
+    setSearchMode("file");
+    window.requestAnimationFrame(() => {
+      const input = searchInputRef.current;
+      input?.focus();
+      if (selectedText) input?.select();
+    });
+  }, [findInSelection, searchMode]);
+
+  const closeFileFind = useCallback(() => {
+    findControllerRef.current!.close();
+    setFindResult({ matches: [], index: -1, error: null });
+    setSearchMode(null);
+    setIsReplaceOpen(false);
+    window.requestAnimationFrame(() => monacoEditorRef.current?.focus());
+  }, []);
+
+  const navigateFileSearch = useCallback(
+    (direction: -1 | 1) => {
+      if (activeFileMatches.length === 0) return;
+      setFindResult(
+        direction === 1
+          ? findControllerRef.current!.next()
+          : findControllerRef.current!.prev(),
+      );
+      searchInputRef.current?.focus();
+    },
+    [activeFileMatches],
+  );
+
+  const replaceCurrentFindMatch = () => {
+    if (!activeFile || !activeFileMatch) return;
+    const updated = findControllerRef.current!.replace(
+      currentCode,
+      replaceQuery,
+    );
+    replaceUndoRef.current = {
+      fileId: activeFile.id,
+      before: currentCode,
+      after: updated,
+    };
+    updateFileContent(activeFile.id, updated);
+    setFindResult(findControllerRef.current!.search(updated, searchQuery));
+  };
+
+  const replaceAllFindMatches = useCallback(() => {
+    if (!activeFile || !activeFileMatches.length) return;
+    const updated = findControllerRef.current!.replaceAll(
+      currentCode,
+      replaceQuery,
+    );
+    replaceUndoRef.current = {
+      fileId: activeFile.id,
+      before: currentCode,
+      after: updated,
+    };
+    updateFileContent(activeFile.id, updated);
+    setFindResult(findControllerRef.current!.search(updated, searchQuery));
+  }, [
+    activeFile,
+    activeFileMatches.length,
+    currentCode,
+    replaceQuery,
+    searchQuery,
+    updateFileContent,
+  ]);
+
+  const toggleFindOption = useCallback((option: "case" | "word" | "regex") => {
+    const controller = findControllerRef.current!;
+    if (option === "case") {
+      controller.toggleCase();
+      setFindMatchCase((enabled) => !enabled);
+    } else if (option === "word") {
+      controller.toggleWord();
+      setFindWholeWord((enabled) => !enabled);
+    } else {
+      controller.toggleRegex();
+      setFindUseRegex((enabled) => !enabled);
+    }
+    setFindHistoryTick((tick) => tick + 1);
+  }, []);
+
+  useEffect(() => {
+    let isMounted = true;
+    void readNativeHandle()
+      .then((handle) => {
+        if (isMounted && handle) setNativeHandle(handle);
+      })
+      .catch((error: unknown) => {
+        console.error("Unable to restore native editor access.", error);
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const openNativeFolder = async () => {
+    if (dirtyFiles.length > 0) {
+      setSaveError(
+        "Save or discard the current changes before opening another folder.",
+      );
+      setIsClosePromptOpen(true);
+      return;
+    }
+    const pickerWindow = window as FilePickerWindow;
+    if (!pickerWindow.showDirectoryPicker) {
+      folderInputRef.current?.click();
+      return;
+    }
     try {
-      const response = await fetch(`${API_BASE}/v1/editor/session/${projectId}`, { method: "DELETE", credentials: "include" });
-      if (!response.ok) throw new Error(`Could not clear the editor session (${response.status}).`);
+      const handle = await pickerWindow.showDirectoryPicker({
+        mode: "readwrite",
+      });
+      const files = await getTextFilesFromDirectory(handle);
+      await loadUserLocalFiles(handle.name, files);
+      const storedHandle: NativeEditorHandle = { kind: "directory", handle };
+      setNativeHandle(storedHandle);
+      await storeNativeHandle(storedHandle);
     } catch (error) {
-      showRetryableApiError("Editor session could not be cleared", error, () => void deleteEditorSessionWithRetry(projectId));
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      console.error("Unable to open the selected local folder.", error);
+      setFsNotice(SAFE_LOCAL_FILE_MESSAGE);
+    }
+  };
+  openFolderRef.current = () => {
+    void openNativeFolder();
+  };
+
+  const openNativeFile = async () => {
+    if (dirtyFiles.length > 0) {
+      setSaveError(
+        "Save or discard the current changes before opening another file.",
+      );
+      setIsClosePromptOpen(true);
+      return;
+    }
+    const pickerWindow = window as FilePickerWindow;
+    if (!pickerWindow.showOpenFilePicker) {
+      fileInputRef.current?.click();
+      return;
+    }
+    try {
+      const [handle] = await pickerWindow.showOpenFilePicker();
+      if (!handle) return;
+      const file = await handle.getFile();
+      await loadSingleLocalFile(file.name, await file.text());
+      const storedHandle: NativeEditorHandle = { kind: "file", handle };
+      setNativeHandle(storedHandle);
+      await storeNativeHandle(storedHandle);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      console.error("Unable to open the selected local file.", error);
+      setFsNotice(SAFE_LOCAL_FILE_MESSAGE);
     }
   };
 
-  const saveActiveFile = async () => {
-    if (!activeFile?.modified || activeFile.origin === FileOrigin.READONLY) return;
-    if (activeFile.origin === FileOrigin.LOCAL) { setSaveDialogFileId(activeFile.id); return; }
-    if (activeFile.origin === FileOrigin.NEW) { setSavePromptName(activeFile.name); setSavePromptFolder(activeFile.path.includes("/") ? `${activeFile.path.slice(0, activeFile.path.lastIndexOf("/") + 1)}` : "/"); setNewFilePromptId(activeFile.id); return; }
-    setSaveState("saving");
-    try { await saveFileContent(activeFile.id); setSaveState("saved"); setRunOutput(`Saved ${activeFile.path} and created a new file revision.`); window.setTimeout(() => setSaveState("idle"), 2000); }
-    catch (error) { const message = error instanceof Error ? error.message : "Could not save file"; setSaveState("error"); if (error instanceof ApiRequestError && error.status === 409) { setConflictedFileIds((previous) => previous.includes(activeFile.id) ? previous : [...previous, activeFile.id]); setConflict({ fileId: activeFile.id, mine: activeContent, details: error.details as ConflictDetails }); } setRunOutput(message); addToast({ variant: "error", title: "Save failed", message, duration: 0, action: { label: "Retry", onClick: () => void saveActiveFile() } }); }
+  // 1. Native File Selection via Browser File API
+  const handleNativeFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    const file = files[0]!;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const content = (event.target?.result as string) || "";
+      void loadSingleLocalFile(file.name, content).catch((error: unknown) => {
+        console.error("Unable to load the selected local file.", error);
+        setFsNotice(SAFE_LOCAL_FILE_MESSAGE);
+      });
+      setNativeHandle(null);
+      void clearNativeHandle().catch((error: unknown) =>
+        console.error("Unable to clear old file access.", error),
+      );
+    };
+    reader.readAsText(file);
+    e.target.value = "";
   };
-  const promoteFile = async (fileId: string) => { setSaveDialogFileId(null); setSaveState("saving"); try { await saveLocalFileToProject(fileId); setSaveState("saved"); window.setTimeout(() => setSaveState("idle"), 2000); } catch (error) { const message = error instanceof Error ? error.message : "Save failed"; setSaveState("error"); setRunOutput(message); addToast({ variant: "error", title: "File not saved", message, duration: 0, action: { label: "Retry", onClick: () => void promoteFile(fileId) } }); } };
-  const saveNewFile = async () => {
-    if (!newFilePromptId || !savePromptName.trim()) return;
-    const file = openFiles.find((candidate) => candidate.id === newFilePromptId);
-    if (!file) return;
-    const nextPath = `${savePromptFolder.replace(/\/$/, "")}/${savePromptName.trim()}`.replace(/^\//, "");
-    setNewFilePromptId(null); setSaveState("saving");
-    try { await saveLocalFileToProject(file.id, nextPath); setSaveState("saved"); window.setTimeout(() => setSaveState("idle"), 2000); } catch (error) { const message = error instanceof Error ? error.message : "Save failed"; setSaveState("error"); setRunOutput(message); addToast({ variant: "error", title: "File not saved", message, duration: 0, action: { label: "Retry", onClick: () => void saveNewFile() } }); }
+
+  // 2. Native Folder Selection via Browser Directory API
+  const handleNativeFolderSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    const selectedFiles = Array.from(files);
+    const folderName =
+      files[0]?.webkitRelativePath.split("/")[0] || "My-Local-Folder";
+    e.target.value = "";
+    const loadedList = Promise.all(
+      selectedFiles
+        .filter((file) => isTextEditorFile(file.name))
+        .map(async (file) => ({
+          name: file.name,
+          path: file.webkitRelativePath || file.name,
+          content: await file.text(),
+        })),
+    );
+    void loadedList
+      .then(async (loadedFiles) => {
+        await loadUserLocalFiles(folderName, loadedFiles);
+        setNativeHandle(null);
+        await clearNativeHandle().catch((error: unknown) =>
+          console.error("Unable to clear old folder access.", error),
+        );
+      })
+      .catch((error: unknown) => {
+        console.error("Unable to read the selected local folder.", error);
+        setFsNotice(SAFE_LOCAL_FILE_MESSAGE);
+      });
   };
-  const setInput = setAiInput;
-  const showAiApplyNotice = (message: string) => { setRunOutput(message); setAiApplyNotice(message); window.setTimeout(() => setAiApplyNotice(null), 4000); };
-  const applyAiCode = async (message: AiMessage | string, skipCheck = false) => {
-    if (!activeFile || activeFile.origin === FileOrigin.READONLY) return;
-    const code = typeof message === "string" ? message : message.text;
-    const requestBody: AiApplyRequest = { fileId: activeFile.apiFileId || activeFile.id, code, language: activeFile.language || monacoLanguageForFile(activeFile), expectedVersion: activeFile.version, skipCheck };
-    setSaveState("saving");
-    try {
-      const response = await fetch(`${API_BASE}/v1/ai/apply`, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify(requestBody) });
-      const body = await response.json() as AiApplyResponse & AiApplyError;
-      if (!response.ok) {
-        if (response.status === 413 && body.error === "CONTENT_TOO_LARGE") showAiApplyNotice("AI generated too much code to apply safely (>500KB). Try a smaller selection.");
-        else if (response.status === 409 && body.error === "VERSION_CONFLICT") { showAiApplyNotice("File changed while AI was responding. Please review and try again."); void loadEditorProject(); }
-        else if (response.status === 422 && body.error === "TRUNCATED_CONTENT" && !skipCheck) setTruncatedApply({ code, language: requestBody.language });
-        else if (response.status === 422 && body.error === "INVALID_JSON") showAiApplyNotice("AI returned invalid JSON — not applied. Try asking again.");
-        else if (response.status === 400 && body.error === "EMPTY_CONTENT") showAiApplyNotice("AI returned empty response — nothing to apply.");
-        else showAiApplyNotice(body.message || "AI code could not be applied.");
-        setSaveState("error");
-        return;
+
+  const siblingNames = (parentPath: string) => [
+    ...treeFiles
+      .filter((file) => file.path.split("/").slice(0, -1).join("/") === parentPath)
+      .map((file) => file.name),
+    ...treeFolders
+      .filter((folder) => folder.split("/").slice(0, -1).join("/") === parentPath)
+      .map((folder) => folder.split("/").pop() ?? folder),
+  ];
+
+  useEffect(() => {
+    if (!explorerMenu) return;
+    const closeOnOutsidePointer = (event: PointerEvent) => {
+      if (!explorerMenuRef.current?.contains(event.target as Node)) {
+        setExplorerMenu(null);
       }
-      updateFileContent(activeFile.id, code);
-      setTruncatedApply(null);
-      setSaveState("saved");
-      showAiApplyNotice(`AI code applied and saved ✓ (${body.linesReplaced} lines)`);
-      void loadEditorProject();
-      window.setTimeout(() => setSaveState("idle"), 2000);
+    };
+    const closeOnEscapeOrScroll = (event: Event) => {
+      if (event instanceof KeyboardEvent && event.key !== "Escape") return;
+      if (event instanceof KeyboardEvent) event.preventDefault();
+      setExplorerMenu(null);
+    };
+    document.addEventListener("pointerdown", closeOnOutsidePointer);
+    window.addEventListener("scroll", closeOnEscapeOrScroll, true);
+    window.addEventListener("keydown", closeOnEscapeOrScroll);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsidePointer);
+      window.removeEventListener("scroll", closeOnEscapeOrScroll, true);
+      window.removeEventListener("keydown", closeOnEscapeOrScroll);
+    };
+  }, [explorerMenu]);
+
+  useEffect(() => {
+    if (!explorerMenu || !explorerMenuRef.current) return;
+    const menu = explorerMenuRef.current;
+    const firstItem = menu.querySelector<HTMLButtonElement>(
+      'button[role="menuitem"]:not(:disabled)',
+    );
+    firstItem?.focus();
+    const bounds = menu.getBoundingClientRect();
+    setExplorerMenu((current) => {
+      if (!current) return current;
+      const x = Math.max(8, Math.min(current.x, window.innerWidth - bounds.width - 8));
+      const y = Math.max(8, Math.min(current.y, window.innerHeight - bounds.height - 8));
+      return x === current.x && y === current.y ? current : { ...current, x, y };
+    });
+  }, [explorerMenu]);
+
+  const openExplorerMenu = (
+    event: React.MouseEvent,
+    type: "file" | "folder" | "root",
+    target?: { fileId?: string; path?: string },
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setExplorerMenu({ type, ...target, x: event.clientX, y: event.clientY });
+  };
+
+  const copyExplorerPath = async (path: string, relative: boolean) => {
+    const value = relative ? path : [loadedProjectName, path].filter(Boolean).join("/");
+    try {
+      await navigator.clipboard.writeText(value);
+      addToast({ type: "success", title: relative ? "Relative path copied" : "Path copied" });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "AI apply service unavailable.";
-      setSaveState("error");
-      showAiApplyNotice(message);
+      console.error("Unable to copy the workspace path.", error);
       addToast({
-        variant: "error",
-        title: "AI changes not applied",
-        message,
-        duration: 0,
-        action: { label: "Retry", onClick: () => void applyAiCode(message, skipCheck) },
+        type: "error",
+        title: "Could not copy path",
+        description: "Clipboard access is unavailable.",
       });
     }
   };
-  const applyDiffToActiveFile = applyAiCode;
-  useEffect(() => {
-    if (!activeFile || activeFile.origin !== FileOrigin.API || !activeFile.modified || conflictedFileIds.includes(activeFile.id)) return;
-    const timer = window.setTimeout(() => void saveActiveFile(), 2000);
-    return () => window.clearTimeout(timer);
-  }, [activeFile?.id, activeFile?.modified, activeContent, conflictedFileIds]);
-  useEffect(() => {
-    const onBeforeUnload = (event: BeforeUnloadEvent) => { if (openFiles.some((file) => (file.origin === FileOrigin.LOCAL || file.origin === FileOrigin.NEW) && file.modified)) { event.preventDefault(); event.returnValue = "You have unsaved local files. Leave anyway?"; return event.returnValue; } return undefined; };
-    window.addEventListener("beforeunload", onBeforeUnload); return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [openFiles]);
-  useEffect(() => {
-    if (!isRunning || executionStartedAt === null) return;
-    const updateElapsed = () => setElapsedMs(Date.now() - executionStartedAt);
-    updateElapsed();
-    const timer = window.setInterval(updateElapsed, 100);
-    return () => window.clearInterval(timer);
-  }, [isRunning, executionStartedAt]);
-  const handleRun = async () => {
-    if (!activeFile || isRunning) return;
-    const startedAt = Date.now();
-    setExecutionStartedAt(startedAt); setElapsedMs(0); setIsRunning(true); setOutputTab("terminal"); setIsOutputOpen(true); setRunOutput(`$ devpulse run ${activeFile.name}\n\nRunning ${isLargeFileBlocked ? "plaintext" : languageForFile(activeFile)}...`); setRunExitCode(null);
+
+  const createWorkspaceFile = async (path: string, content: string) => {
+    const name = path.split("/").pop() ?? path;
+    const file = await createNewFile(name, path, content);
+    if (nativeHandle?.kind === "directory") {
+      try {
+        if (!(await writeFileToDirectory(nativeHandle.handle, path, content))) {
+          markFileAsDraft(file.id);
+          queueNativeOperation({ kind: "file", fileId: file.id });
+        }
+      } catch (error) {
+        console.error("Unable to create the local file.", error);
+        markFileAsDraft(file.id);
+        queueNativeOperation({ kind: "file", fileId: file.id });
+      }
+    } else if (nativeHandle?.kind === "file") {
+      markFileAsDraft(file.id);
+      queueNativeOperation({ kind: "file", fileId: file.id });
+    } else if (
+      editorProjectId === "local-folder" ||
+      editorProjectId === "local-file"
+    ) {
+      markFileAsDraft(file.id);
+      queueNativeOperation({ kind: "file", fileId: file.id });
+    }
+    return file;
+  };
+
+  const createWorkspaceFolder = async (path: string) => {
+    createNewFolder(path);
+    if (nativeHandle?.kind === "directory") {
+      try {
+        if (!(await createDirectoryPath(nativeHandle.handle, path))) {
+          queueNativeOperation({ kind: "folder", path });
+        }
+      } catch (error) {
+        console.error("Unable to create the local folder.", error);
+        queueNativeOperation({ kind: "folder", path });
+      }
+    } else if (
+      nativeHandle?.kind === "file" ||
+      editorProjectId === "local-folder" ||
+      editorProjectId === "local-file"
+    ) {
+      queueNativeOperation({ kind: "folder", path });
+    }
+  };
+
+  const uniqueCopyName = (
+    name: string,
+    parentPath: string,
+    isFile = true,
+  ) => {
+    const dot = name.lastIndexOf(".");
+    const extension = isFile && dot > 0 ? name.slice(dot) : "";
+    const base = extension ? name.slice(0, -extension.length) : name;
+    let candidate = `${base} copy${extension}`;
+    let suffix = 2;
+    while (siblingNames(parentPath).some((sibling) => sibling.toLowerCase() === candidate.toLowerCase())) {
+      candidate = `${base} copy ${suffix++}${extension}`;
+    }
+    return candidate;
+  };
+
+  const persistFolderMove = async (
+    oldPath: string,
+    newPath: string,
+    files: EditorFile[],
+    folders: string[],
+  ) => {
+    if (nativeHandle?.kind !== "directory") {
+      if (
+        editorProjectId === "local-folder" ||
+        editorProjectId === "local-file"
+      ) {
+        files.forEach((file) => markFileAsDraft(file.id));
+        queueNativeOperation({ kind: "folder-rename", oldPath, newPath });
+      }
+      return;
+    }
     try {
-      const response = await fetch(`${API_BASE}/v1/execute`, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fileId: activeFile.id, language: isLargeFileBlocked ? "plaintext" : languageForFile(activeFile), code: activeContent }) });
-      const result = await response.json() as { exitCode?: number; stdout?: string; stderr?: string; error?: string; executionId?: string };
-      if (!response.ok) throw new Error(result.error || `Execution request failed (${response.status}).`);
-      const durationMs = Date.now() - startedAt; const exitCode = result.exitCode ?? (response.ok ? 0 : 1); const output: ExecutionOutput = { stdout: result.stdout || "", stderr: result.stderr || "", exitCode, durationMs, timedOut: Boolean((result as { timedOut?: boolean }).timedOut), error: result.error, executionId: result.executionId, runAt: new Date().toISOString() }; executionOutputs.current[activeFile.id] = output; setElapsedMs(durationMs); setRunExitCode(exitCode); setRunOutput(`$ devpulse run ${activeFile.name}\n\n${output.stdout || output.stderr || output.error || "Process completed with no output."}`); if (activeFile.origin === FileOrigin.API) void loadExecutionHistory(activeFile.apiFileId || activeFile.id);
-    } catch (error) { const durationMs = Date.now() - startedAt; const message = error instanceof Error ? error.message : "Preview could not run."; const output: ExecutionOutput = { stdout: "", stderr: message, exitCode: 1, durationMs, timedOut: false, error: message, runAt: new Date().toISOString() }; executionOutputs.current[activeFile.id] = output; setElapsedMs(durationMs); setRunExitCode(1); setRunOutput(message); addToast({ variant: "error", title: "Execution failed", message, duration: 0, action: { label: "Retry", onClick: () => void handleRun() } }); }
-    finally { setIsRunning(false); }
+      let copied = await createDirectoryPath(nativeHandle.handle, newPath);
+      for (const folder of folders) {
+        if (folder === oldPath || folder.startsWith(`${oldPath}/`)) {
+          const target = `${newPath}${folder.slice(oldPath.length)}`;
+          copied = (await createDirectoryPath(nativeHandle.handle, target)) && copied;
+        }
+      }
+      for (const file of files) {
+        const target = `${newPath}${file.path.slice(oldPath.length)}`;
+        copied =
+          (await writeFileToDirectory(
+            nativeHandle.handle,
+            target,
+            fileContents[file.id] ?? "",
+          )) && copied;
+      }
+      if (!copied) {
+        files.forEach((file) => markFileAsDraft(file.id));
+        queueNativeOperation({ kind: "folder-rename", oldPath, newPath });
+        return;
+      }
+      if (!(await removeDirectoryFromDirectory(nativeHandle.handle, oldPath))) {
+        files.forEach((file) => markFileAsDraft(file.id));
+        queueNativeOperation({ kind: "folder-rename", oldPath, newPath });
+      } else {
+        setDraftFileIds((current) => {
+          const next = new Set(current);
+          files.forEach((file) => next.delete(file.id));
+          return next;
+        });
+      }
+    } catch (error) {
+      console.error("Unable to move the local folder.", error);
+      files.forEach((file) => markFileAsDraft(file.id));
+      queueNativeOperation({ kind: "folder-rename", oldPath, newPath });
+    }
   };
-  const recordUnreadableFile = (file: File, path: string, reason: UnreadableFile["reason"]) => { setUnreadableFiles((previous) => [...previous, { name: file.name, path, reason, sizeBytes: file.size, mimeType: file.type || undefined }]); };
-  const openImagePreview = (file: File) => {
-    if (imagePreview) URL.revokeObjectURL(imagePreview.url);
-    const url = URL.createObjectURL(file);
-    const image = new Image();
-    image.onload = () => { setImagePreview({ name: file.name, sizeBytes: file.size, url, width: image.naturalWidth, height: image.naturalHeight }); };
-    image.onerror = () => URL.revokeObjectURL(url);
-    image.src = url;
+
+  const pasteWorkspaceItem = async (
+    destination = selectedFolder,
+    clipboard = treeClipboard,
+  ) => {
+    if (!clipboard) return;
+    const source = clipboard;
+    const sourceName = source.path.split("/").pop() ?? source.path;
+    const parentPath = destination;
+    const name =
+      source.operation === "copy"
+        ? uniqueCopyName(sourceName, parentPath, source.type === "file")
+        : sourceName;
+    const targetPath = [parentPath, name].filter(Boolean).join("/");
+    if (targetPath === source.path || targetPath.startsWith(`${source.path}/`)) return;
+    if (
+      source.operation === "cut" &&
+      siblingNames(parentPath).some(
+        (sibling) => sibling.toLowerCase() === name.toLowerCase(),
+      )
+    ) {
+      addToast({ type: "error", title: "An item with that name already exists" });
+      return;
+    }
+    if (source.type === "file") {
+      const file = treeFiles.find((item) => item.path === source.path);
+      if (!file) return;
+      const nextPath = targetPath;
+      if (source.operation === "copy") {
+        await createWorkspaceFile(nextPath, fileContents[file.id] ?? "");
+      } else {
+        moveEditorFile(file.id, nextPath);
+        if (nativeHandle?.kind === "directory") {
+          try {
+            if (
+              !(await writeFileToDirectory(
+                nativeHandle.handle,
+                nextPath,
+                fileContents[file.id] ?? "",
+              ))
+            ) {
+              markFileAsDraft(file.id);
+              queueNativeOperation({ kind: "rename", fileId: file.id, oldPath: source.path, newPath: nextPath });
+            } else {
+              const parts = source.path.split("/").filter(Boolean);
+              const oldParent = await getDirectoryForPath(
+                nativeHandle.handle,
+                parts.slice(0, -1).join("/"),
+                false,
+              );
+              await oldParent.removeEntry(parts[parts.length - 1]!);
+              setDraftFileIds((current) => {
+                const next = new Set(current);
+                next.delete(file.id);
+                return next;
+              });
+            }
+          } catch (error) {
+            console.error("Unable to move the local file.", error);
+            markFileAsDraft(file.id);
+            queueNativeOperation({ kind: "rename", fileId: file.id, oldPath: source.path, newPath: nextPath });
+          }
+        } else if (
+          editorProjectId === "local-folder" ||
+          editorProjectId === "local-file"
+        ) {
+          markFileAsDraft(file.id);
+          queueNativeOperation({ kind: "rename", fileId: file.id, oldPath: source.path, newPath: nextPath });
+        }
+        setTreeClipboard(null);
+      }
+      return;
+    }
+
+    const sourceFiles = treeFiles.filter(
+      (file) => file.path.startsWith(`${source.path}/`),
+    );
+    const sourceFolders = treeFolders.filter(
+      (folder) => folder === source.path || folder.startsWith(`${source.path}/`),
+    );
+    if (source.operation === "cut") {
+      renameEditorFolder(source.path, targetPath);
+      void persistFolderMove(source.path, targetPath, sourceFiles, sourceFolders);
+      setTreeClipboard(null);
+      return;
+    }
+    for (const folder of sourceFolders) {
+      await createWorkspaceFolder(`${targetPath}${folder.slice(source.path.length)}`);
+    }
+    if (sourceFolders.length === 0) await createWorkspaceFolder(targetPath);
+    for (const file of sourceFiles) {
+      const target = `${targetPath}${file.path.slice(source.path.length)}`;
+      await createWorkspaceFile(target, fileContents[file.id] ?? "");
+    }
   };
-  const inspectAndReadLocalFile = async (file: File, path: string): Promise<{ name: string; path: string; content: string } | null> => {
-    if (file.size > MAX_FILE_SIZE_BYTES) { recordUnreadableFile(file, path, "too_large"); return null; }
-    const binary = isBinaryFile(file) || await hasBinaryContent(file);
-    if (binary) { recordUnreadableFile(file, path, "binary"); if (isImageFileName(file.name, file.type)) { setImageFiles((previous) => ({ ...previous, [path]: file })); openImagePreview(file); } return null; }
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve({ name: file.name, path, content: String(reader.result || "") });
-      reader.onerror = () => { recordUnreadableFile(file, path, "encoding_error"); setAiApplyNotice(`Could not read ${file.name} — unsupported encoding`); resolve(null); };
-      reader.onabort = () => { recordUnreadableFile(file, path, "encoding_error"); setAiApplyNotice(`Could not read ${file.name} — unsupported encoding`); resolve(null); };
-      try { reader.readAsText(file); } catch { recordUnreadableFile(file, path, "encoding_error"); setAiApplyNotice(`Could not read ${file.name} — unsupported encoding`); resolve(null); }
+
+  const deleteExplorerFile = async (file: EditorFile) => {
+    const dirty = Boolean(file.isDirty || fileContents[file.id] !== savedFileContents[file.id]);
+    const message = dirty
+      ? `Delete ${file.name}? It has unsaved changes. This cannot be undone.`
+      : `Delete ${file.name}? This cannot be undone.`;
+    if (!(await friendlyConfirm(message))) return;
+    if (nativeHandle?.kind === "directory") {
+      try {
+        if (!(await removeFileFromDirectory(nativeHandle.handle, file.path))) {
+          queueNativeOperation({ kind: "delete", fileId: file.id, path: file.path });
+        }
+      } catch (error) {
+        console.error("Unable to delete the local file.", error);
+        queueNativeOperation({ kind: "delete", fileId: file.id, path: file.path });
+      }
+    } else if (nativeHandle?.kind === "file" || editorProjectId === "local-folder" || editorProjectId === "local-file") {
+      queueNativeOperation({ kind: "delete", fileId: file.id, path: file.path });
+    }
+    await deleteFile(file.id);
+    setDraftFileIds((current) => {
+      const next = new Set(current);
+      next.delete(file.id);
+      return next;
+    });
+    addToast({ type: "success", title: "Deleted" });
+  };
+
+  const deleteExplorerFolder = async (folderPath: string) => {
+    const contents = treeFiles.filter((file) => file.path.startsWith(`${folderPath}/`));
+    const hasDirty = contents.some(
+      (file) => file.isDirty || fileContents[file.id] !== savedFileContents[file.id],
+    );
+    if (
+      !(await friendlyConfirm(
+        hasDirty
+          ? `Delete ${folderPath.split("/").pop()} and its contents? Some files have unsaved changes. This cannot be undone.`
+          : `Delete ${folderPath.split("/").pop()} and its contents? This cannot be undone.`,
+      ))
+    ) return;
+    if (nativeHandle?.kind === "directory") {
+      try {
+        if (!(await removeDirectoryFromDirectory(nativeHandle.handle, folderPath))) {
+          queueNativeOperation({ kind: "folder-delete", path: folderPath });
+        }
+      } catch (error) {
+        console.error("Unable to delete the local folder.", error);
+        queueNativeOperation({ kind: "folder-delete", path: folderPath });
+      }
+    } else if (nativeHandle?.kind === "file" || editorProjectId === "local-folder" || editorProjectId === "local-file") {
+      queueNativeOperation({ kind: "folder-delete", path: folderPath });
+    }
+    await deleteEditorFolder(folderPath);
+    setDraftFileIds((current) => {
+      const next = new Set(current);
+      contents.forEach((file) => next.delete(file.id));
+      return next;
+    });
+    setSelectedFolder((path) =>
+      path === folderPath || path.startsWith(`${folderPath}/`)
+        ? folderPath.split("/").slice(0, -1).join("/")
+        : path,
+    );
+    addToast({ type: "success", title: "Deleted" });
+  };
+
+  const queueNativeOperation = (operation: PendingNativeOperation) => {
+    setPendingNativeOperations((pending) => {
+      const existingIndex = pending.findIndex((item) =>
+        sameNativeOperation(item, operation),
+      );
+      if (existingIndex < 0) return [...pending, operation];
+      const next = [...pending];
+      next[existingIndex] = operation;
+      return next;
+    });
+    setFsNotice(SAFE_LOCAL_FILE_MESSAGE);
+  };
+
+  const markFileAsDraft = (fileId: string) => {
+    setDraftFileIds((current) => new Set(current).add(fileId));
+  };
+
+  const handleCreateNewFile = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newFileNameInput.trim();
+    const validationError = validateEntryName(name, siblingNames(selectedFolder));
+    if (validationError) {
+      setNewFileNameError(validationError);
+      return;
+    }
+    const filePath = [selectedFolder, name]
+      .filter(Boolean)
+      .join("/");
+    focusCreatedFileRef.current = true;
+    void (async () => {
+      const file = await createNewFile(filePath, filePath, "");
+      setNewFileNameInput("");
+      setNewFileNameError("");
+      setIsCreatingFile(false);
+      if (!nativeHandle) {
+        if (
+          editorProjectId === "local-folder" ||
+          editorProjectId === "local-file"
+        ) {
+          markFileAsDraft(file.id);
+          queueNativeOperation({ kind: "file", fileId: file.id });
+        }
+        return;
+      }
+      if (nativeHandle.kind !== "directory") {
+        markFileAsDraft(file.id);
+        queueNativeOperation({ kind: "file", fileId: file.id });
+        return;
+      }
+      try {
+        if (!(await writeFileToDirectory(nativeHandle.handle, filePath, ""))) {
+          markFileAsDraft(file.id);
+          queueNativeOperation({ kind: "file", fileId: file.id });
+        }
+      } catch (error) {
+        console.error("Unable to create the local file.", error);
+        markFileAsDraft(file.id);
+        queueNativeOperation({ kind: "file", fileId: file.id });
+      }
+    })().catch((error: unknown) => {
+      focusCreatedFileRef.current = false;
+      console.error("Unable to create the editor file.", error);
+      setFsNotice(SAFE_LOCAL_FILE_MESSAGE);
     });
   };
-  const handleNativeFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => { const file = event.target.files?.[0]; if (!file) return; setUnreadableFiles([]); setImageFiles({}); setUnreadableBannerDismissed(false); void inspectAndReadLocalFile(file, file.name).then((loaded) => { if (loaded) void loadSingleLocalFile(loaded.name, loaded.content); }); event.target.value = ""; };
-  const handleNativeFolderSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(event.target.files || []).slice(0, 30); if (!files.length) return; const folderName = files[0]?.webkitRelativePath.split("/")[0] || "Local folder";
-    setUnreadableFiles([]); setUnreadableExpanded(false); setUnreadableBannerDismissed(false); setImageFiles({}); setImagePreview(null);
-    Promise.all(files.map((file) => inspectAndReadLocalFile(file, file.webkitRelativePath || file.name))).then((loaded) => void loadUserLocalFiles(folderName, loaded.filter((file): file is { name: string; path: string; content: string } => Boolean(file)))); event.target.value = "";
-  };
-  const loadConversationForFile = async (fileId: string) => {
-    try {
-      const response = await fetch(`${API_BASE}/v1/ai/conversations?fileId=${encodeURIComponent(fileId)}`, { credentials: "include" });
-      if (!response.ok) throw new Error(`Could not load a new AI conversation (${response.status}).`);
-      setConversation(((await response.json()) as { conversation: AiConversationSummary }).conversation);
-    } catch (error) {
-      showRetryableApiError("AI conversation unavailable", error, () => void loadConversationForFile(fileId));
+
+  const handleCreateNewFolder = (e: React.FormEvent) => {
+    e.preventDefault();
+    const folderName = newFolderNameInput.trim();
+    const validationError = validateEntryName(
+      folderName,
+      siblingNames(selectedFolder),
+    );
+    if (validationError) {
+      setNewFolderNameError(validationError);
+      return;
+    }
+    const folderPath = [selectedFolder, folderName].filter(Boolean).join("/");
+    if (nativeHandle?.kind === "directory") {
+      void (async () => {
+        createNewFolder(folderPath);
+        setSelectedFolder(folderPath);
+        setNewFolderNameInput("");
+        setNewFolderNameError("");
+        setIsCreatingFolder(false);
+        try {
+          if (!(await createDirectoryPath(nativeHandle.handle, folderPath))) {
+            queueNativeOperation({ kind: "folder", path: folderPath });
+          }
+        } catch (error) {
+          console.error("Unable to create the local folder.", error);
+          queueNativeOperation({ kind: "folder", path: folderPath });
+        }
+      })();
+      return;
+    }
+    if (nativeHandle?.kind === "file") {
+      createNewFolder(folderPath);
+      setSelectedFolder(folderPath);
+      setNewFolderNameInput("");
+      setNewFolderNameError("");
+      setIsCreatingFolder(false);
+      queueNativeOperation({ kind: "folder", path: folderPath });
+      return;
+    }
+    createNewFolder(folderPath);
+    setSelectedFolder(folderPath);
+    if (!isEditorProjectOpen) {
+      setLoadedProjectName("Local workspace");
+      setIsEditorProjectOpen(true);
+      setIsFileTreeOpen(true);
+    }
+    setNewFolderNameInput("");
+    setNewFolderNameError("");
+    setIsCreatingFolder(false);
+    if (
+      editorProjectId === "local-folder" ||
+      editorProjectId === "local-file"
+    ) {
+      queueNativeOperation({ kind: "folder", path: folderPath });
     }
   };
-  const clearAiHistory = async () => {
-    if (!activeFileId) return;
-    const oldConversation = conversation;
-    if (oldConversation) {
-      try {
-        const response = await fetch(`${API_BASE}/v1/ai/conversations/${oldConversation.id}`, { method: "DELETE", credentials: "include" });
-        if (!response.ok) throw new Error(`Could not clear AI history (${response.status}).`);
-      } catch (error) {
-        showRetryableApiError("AI history could not be cleared", error, () => void clearAiHistory());
+
+  const commitRename = async (file: EditorFile, requestedName: string) => {
+    const name = requestedName.trim();
+    const parentPath = file.path.split("/").slice(0, -1).join("/");
+    const validationError = validateEntryName(
+      name,
+      siblingNames(parentPath),
+      file.name,
+    );
+    if (validationError) {
+      setRenameError(validationError);
+      return;
+    }
+    setRenameError("");
+    if (name === file.name) {
+      setRenamingFileId(null);
+      return;
+    }
+    const newPath = [parentPath, name].filter(Boolean).join("/");
+    renameEditorFile(file.id, name);
+    setRenamingFileId(null);
+    if (!nativeHandle) {
+      if (
+        editorProjectId === "local-folder" ||
+        editorProjectId === "local-file"
+      ) {
+        markFileAsDraft(file.id);
+        queueNativeOperation({
+          kind: "rename",
+          fileId: file.id,
+          oldPath: file.path,
+          newPath,
+        });
+      }
+      return;
+    }
+    if (nativeHandle.kind !== "directory") {
+      markFileAsDraft(file.id);
+      queueNativeOperation({
+        kind: "rename",
+        fileId: file.id,
+        oldPath: file.path,
+        newPath,
+      });
+      return;
+    }
+    try {
+      if (!(await ensureWritePermission(nativeHandle.handle))) {
+        markFileAsDraft(file.id);
+        queueNativeOperation({
+          kind: "rename",
+          fileId: file.id,
+          oldPath: file.path,
+          newPath,
+        });
         return;
       }
-    }
-    localStorage.removeItem(`dp-ai-history-${activeFileId}`);
-    setMessages([]);
-    setHistoryCount(0);
-    setConversation(null);
-    if (activeFile?.origin === FileOrigin.API) {
-      await loadConversationForFile(activeFile.apiFileId || activeFile.id);
+      const parts = file.path.split("/").filter(Boolean);
+      const oldParent = await getDirectoryForPath(
+        nativeHandle.handle,
+        parts.slice(0, -1).join("/"),
+        false,
+      );
+      const oldHandle = await oldParent.getFileHandle(parts[parts.length - 1]!);
+      const original = await oldHandle.getFile();
+      const moved = await writeFileToDirectory(
+        nativeHandle.handle,
+        newPath,
+        await original.text(),
+      );
+      if (!moved) throw new Error("Folder write access is unavailable.");
+      await oldParent.removeEntry(parts[parts.length - 1]!);
+      addToast({
+        type: "success",
+        title: "File renamed",
+        description: name,
+      });
+    } catch (error) {
+      console.error("Unable to rename the local file.", error);
+      markFileAsDraft(file.id);
+      queueNativeOperation({
+        kind: "rename",
+        fileId: file.id,
+        oldPath: file.path,
+        newPath,
+      });
     }
   };
-  const getSurroundingCode = () => activeContent.split("\n").slice(Math.max(0, cursor.lineNumber - 21), cursor.lineNumber + 20).join("\n");
-  const streamAiResponse = async (prompt: string, command?: AiCommand, messageSelection?: SelectionSnapshot | null) => {
-    aiAbortRef.current?.abort(); const controller = new AbortController(); aiAbortRef.current = controller; const assistantId = `assistant-${Date.now()}`; let assistantContent = "";
-    setMessages((previous) => [...previous, { id: assistantId, role: "assistant", text: "", streaming: true, fileId: activeFile?.id, command, selection: messageSelection || undefined }]); setIsStreaming(true);
+
+  const commitFolderRename = async (
+    oldPath: string,
+    requestedName: string,
+  ) => {
+    const name = requestedName.trim();
+    const parentPath = oldPath.split("/").slice(0, -1).join("/");
+    const currentName = oldPath.split("/").pop() ?? oldPath;
+    const validationError = validateEntryName(
+      name,
+      siblingNames(parentPath),
+      currentName,
+    );
+    if (validationError) {
+      setRenameError(validationError);
+      return;
+    }
+    setRenameError("");
+    if (name === currentName) {
+      setRenamingFolderPath(null);
+      return;
+    }
+    const newPath = [parentPath, name].filter(Boolean).join("/");
+    const descendants = treeFiles.filter((file) =>
+      file.path.startsWith(`${oldPath}/`),
+    );
+    const folders = treeFolders.filter(
+      (folder) => folder === oldPath || folder.startsWith(`${oldPath}/`),
+    );
+    renameEditorFolder(oldPath, newPath);
+    setSelectedFolder((path) =>
+      path === oldPath || path.startsWith(`${oldPath}/`)
+        ? `${newPath}${path.slice(oldPath.length)}`
+        : path,
+    );
+    setRenamingFolderPath(null);
+    await persistFolderMove(oldPath, newPath, descendants, folders);
+  };
+
+  const renderExplorerContents = (parentPath = "", depth = 0) => {
+    if (parentPath && collapsedFolders.has(parentPath)) return null;
+
+    const childFolders = treeFolders.filter((folderPath) => {
+      const parent = folderPath.split("/").slice(0, -1).join("/");
+      return parent === parentPath;
+    });
+    const childFiles = treeFiles.filter(
+      (file) => file.path.split("/").slice(0, -1).join("/") === parentPath,
+    );
+
+    return (
+      <>
+        {childFolders.map((folderPath) => {
+          const isCollapsed = collapsedFolders.has(folderPath);
+          const folderName = folderPath.split("/").pop();
+          return (
+            <React.Fragment key={folderPath}>
+              <div
+                className={`flex items-center rounded transition-colors ${selectedFolder === folderPath ? "bg-ide-surface-hover-strong text-ide-text-strong" : "text-ide-muted hover:bg-ide-surface hover:text-ide-text-strong"}`}
+                style={{ paddingLeft: `${depth * 12}px` }}
+                tabIndex={0}
+                role="treeitem"
+                aria-selected={selectedFolder === folderPath}
+                aria-expanded={!isCollapsed}
+                onContextMenu={(event) =>
+                  openExplorerMenu(event, "folder", { path: folderPath })
+                }
+                onKeyDown={(event) => {
+                  if (isTypingTarget(event.target)) return;
+                  if (event.key === "F2") {
+                    event.preventDefault();
+                    setRenameValue(folderName ?? "");
+                    setRenameError("");
+                    setRenamingFolderPath(folderPath);
+                  } else if (event.key === "Delete") {
+                    event.preventDefault();
+                    void deleteExplorerFolder(folderPath);
+                  } else if (event.ctrlKey && event.key.toLowerCase() === "c") {
+                    event.preventDefault();
+                    setTreeClipboard({ type: "folder", path: folderPath, operation: "copy" });
+                  } else if (event.ctrlKey && event.key.toLowerCase() === "x") {
+                    event.preventDefault();
+                    setTreeClipboard({ type: "folder", path: folderPath, operation: "cut" });
+                  } else if (event.ctrlKey && event.key.toLowerCase() === "v") {
+                    event.preventDefault();
+                    setSelectedFolder(folderPath);
+                    void pasteWorkspaceItem(folderPath);
+                  }
+                }}
+              >
+                <button
+                  type="button"
+                  aria-label={`${isCollapsed ? "Expand" : "Collapse"} ${folderName}`}
+                  aria-expanded={!isCollapsed}
+                  onClick={() =>
+                    setCollapsedFolders((previous) => {
+                      const next = new Set(previous);
+                      if (next.has(folderPath)) next.delete(folderPath);
+                      else next.add(folderPath);
+                      return next;
+                    })
+                  }
+                  className="flex h-7 w-6 shrink-0 items-center justify-center rounded hover:bg-[color-mix(in_srgb,var(--ide-color-text-strong)_5%,transparent)]"
+                >
+                  <ChevronRight
+                    className={`h-3.5 w-3.5 transition-transform ${isCollapsed ? "" : "rotate-90"}`}
+                  />
+                </button>
+                {renamingFolderPath === folderPath ? (
+                  <div className="min-w-0 flex-1 py-1.5 pr-2">
+                    <div className="flex items-center gap-2">
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-ide-warm-accent" />
+                      <input
+                        autoFocus
+                        aria-label={`Rename ${folderName}`}
+                        className="ide-input min-w-0 w-full py-0"
+                        value={renameValue}
+                        onClick={(event) => event.stopPropagation()}
+                        onChange={(event) => {
+                          setRenameValue(event.target.value);
+                          setRenameError("");
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            void commitFolderRename(folderPath, renameValue);
+                          } else if (event.key === "Escape") {
+                            event.preventDefault();
+                            setRenameError("");
+                            setRenamingFolderPath(null);
+                          }
+                        }}
+                      />
+                    </div>
+                    {renameError && (
+                      <span role="alert" className="block text-[9px] text-ide-danger">
+                        {renameError}
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFolder(folderPath)}
+                    className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pr-2 text-left"
+                    title={folderPath}
+                  >
+                    <Folder className="h-3.5 w-3.5 shrink-0 text-ide-warm-accent" />
+                    <span className="truncate">{folderName}</span>
+                  </button>
+                )}
+              </div>
+              {renderExplorerContents(folderPath, depth + 1)}
+            </React.Fragment>
+          );
+        })}
+        {childFiles.map((file) => (
+          <div
+            key={file.id}
+            className={`group flex items-center justify-between rounded py-1.5 pr-2 text-left transition-colors cursor-pointer ${activeFile?.id === file.id ? "editor-explorer-active" : "text-ide-muted hover:bg-ide-surface hover:text-ide-text-strong"}`}
+            style={{ paddingLeft: `${depth * 12 + 24}px` }}
+            onClick={() => openFileInEditor(file)}
+            tabIndex={0}
+            role="treeitem"
+            aria-selected={activeFile?.id === file.id}
+            onContextMenu={(event) =>
+              openExplorerMenu(event, "file", { fileId: file.id })
+            }
+            onKeyDown={(event) => {
+              if (isTypingTarget(event.target)) return;
+              if (event.key === "F2") {
+                event.preventDefault();
+                setRenameValue(file.name);
+                setRenameError("");
+                setRenamingFileId(file.id);
+              } else if (event.key === "Delete") {
+                event.preventDefault();
+                void deleteExplorerFile(file);
+              } else if (event.ctrlKey && event.key.toLowerCase() === "c") {
+                event.preventDefault();
+                setTreeClipboard({ type: "file", path: file.path, operation: "copy" });
+              } else if (event.ctrlKey && event.key.toLowerCase() === "x") {
+                event.preventDefault();
+                setTreeClipboard({ type: "file", path: file.path, operation: "cut" });
+              } else if (event.ctrlKey && event.key.toLowerCase() === "v") {
+                event.preventDefault();
+                void pasteWorkspaceItem(file.path.split("/").slice(0, -1).join("/"));
+              }
+            }}
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <span
+                className={`shrink-0 text-[10px] px-1 rounded font-bold uppercase ${
+                  file.iconType === "ts"
+                    ? "bg-ide-secondary/20 text-[var(--ide-color-secondary-readable)]"
+                    : file.iconType === "py"
+                      ? "bg-ide-info/20 text-[var(--ide-color-info-readable)]"
+                      : file.iconType === "json"
+                        ? "bg-ide-warm-accent/20 text-ide-warm-accent"
+                        : "bg-ide-accent-soft text-ide-text-strong"
+                }`}
+              >
+                {file.iconType}
+              </span>
+              {renamingFileId === file.id ? (
+                <div className="min-w-0 flex-1">
+                  <input
+                    autoFocus
+                    aria-label={`Rename ${file.name}`}
+                    className="ide-input min-w-0 w-full py-0"
+                    value={renameValue}
+                    onFocus={(event) => {
+                      const dot = file.name.lastIndexOf(".");
+                      event.currentTarget.setSelectionRange(
+                        0,
+                        dot > 0 ? dot : file.name.length,
+                      );
+                    }}
+                    onClick={(event) => event.stopPropagation()}
+                    onChange={(event) => {
+                      setRenameValue(event.target.value);
+                      setRenameError("");
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void commitRename(file, renameValue);
+                      }
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        setRenameValue(file.name);
+                        setRenameError("");
+                        setRenamingFileId(null);
+                      }
+                    }}
+                  />
+                  {renameError && (
+                    <span role="alert" className="block text-[9px] text-ide-danger">
+                      {renameError}
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <span className="min-w-0 flex-1 truncate" title={file.name}>{file.name}</span>
+              )}
+              {file.isDirty && (
+                <span
+                  title="Unsaved changes"
+                  aria-label="Unsaved changes"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-ide-success"
+                />
+              )}
+              {draftFileIds.has(file.id) && (
+                <span className="shrink-0 rounded border border-ide-warning/30 bg-ide-warning/10 px-1 text-[8px] text-ide-warning">
+                  Draft
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              aria-label={`Delete ${file.name}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                void deleteExplorerFile(file);
+              }}
+              className="shrink-0 rounded p-0.5 opacity-0 hover:text-ide-danger group-hover:opacity-100"
+              title="Delete file"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </div>
+        ))}
+      </>
+    );
+  };
+
+  // Run Code Dynamically
+  const handleRunCode = async () => {
+    setIsRunningCode(true);
+    setRunOutput(null);
     try {
-      const { text } = await streamChat({
-        projectId: editorProjectId || undefined,
-        fileId: activeFile?.origin === FileOrigin.API
-          ? activeFile.apiFileId || activeFile.id
-          : undefined,
-        conversationId: conversation?.id,
-        command,
-        context: {
-          projectName: loadedProjectName,
-          selectedCode: isLargeFileOpen
-            ? messageSelection?.selectedText || ""
-            : contextEnabled
-              ? messageSelection?.selectedText || ""
-              : "",
-          fileName: contextEnabled ? activeFile?.name : undefined,
-          language: contextEnabled ? activeFile?.language : undefined,
-          surroundingCode:
-            !isLargeFileOpen && contextEnabled ? getSurroundingCode() : "",
-        },
-        messages: [{ role: "user", content: prompt }],
-      }, {
-        signal: controller.signal,
-        onToken: (token) => {
-          assistantContent += token;
-          setMessages((previous) => previous.map((message) =>
-            message.id === assistantId
-              ? { ...message, text: message.text + token }
-              : message,
-          ));
+      if (!activeFile) return;
+      const result = await runEditorPreview({
+        path: activeFile.path,
+        language: activeFile.language,
+        code: currentCode,
+      });
+      setRunOutput(
+        `${result.ok ? "Exit code" : "Execution error"}: ${result.exitCode}\n${result.output}`,
+      );
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Preview could not run.";
+      setRunOutput(`Preview error: ${message}`);
+      addToast({ type: "error", title: "Run preview failed", description: message });
+    } finally {
+      setIsRunningCode(false);
+    }
+  };
+  runCodeRef.current = () => {
+    void handleRunCode();
+  };
+
+  const handleSaveFile = async () => {
+    if (
+      !activeFile ||
+      (!activeFile.isDirty && !draftFileIds.has(activeFile.id))
+    )
+      return;
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      await writeFileToDisk(activeFile, currentCode);
+      await saveFileContent(activeFile.id);
+      setDraftFileIds((current) => {
+        const next = new Set(current);
+        next.delete(activeFile.id);
+        return next;
+      });
+      setPendingNativeOperations((pending) =>
+        pending.filter(
+          (operation) =>
+            !(operation.kind === "file" && operation.fileId === activeFile.id),
+        ),
+      );
+      setFsNotice(null);
+    } catch (error) {
+      console.error("Unable to save the local editor file.", error);
+      markFileAsDraft(activeFile.id);
+      queueNativeOperation({ kind: "file", fileId: activeFile.id });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  saveFileRef.current = () => {
+    void handleSaveFile();
+  };
+
+  useEffect(() => {
+    if (!monacoRef.current) return;
+    const themes = [
+      ...availableThemes.filter((availableTheme) => availableTheme.id !== theme.id),
+      theme,
+    ];
+    themes.forEach((appTheme) =>
+      monacoRef.current?.editor.defineTheme(
+        getMonacoThemeName(appTheme),
+        getMonacoThemeData(appTheme),
+      ),
+    );
+    monacoRef.current.editor.setTheme(monacoThemeName);
+  }, [availableThemes, monacoThemeName, theme]);
+
+  const handleMonacoBeforeMount = (monaco: Monaco) => {
+    const themes = [
+      ...availableThemes.filter((availableTheme) => availableTheme.id !== theme.id),
+      theme,
+    ];
+    themes.forEach((appTheme) =>
+      monaco.editor.defineTheme(
+        getMonacoThemeName(appTheme),
+        getMonacoThemeData(appTheme),
+      ),
+    );
+
+    if (isMonacoEditorConfigured) return;
+    isMonacoEditorConfigured = true;
+
+    const compilerOptions = {
+      allowJs: true,
+      allowNonTsExtensions: true,
+      esModuleInterop: true,
+      jsx: monaco.languages.typescript.JsxEmit.React,
+      module: monaco.languages.typescript.ModuleKind.ESNext,
+      target: monaco.languages.typescript.ScriptTarget.ESNext,
+    };
+
+    monaco.languages.typescript.typescriptDefaults.setCompilerOptions(
+      {
+        ...monaco.languages.typescript.typescriptDefaults.getCompilerOptions(),
+        ...compilerOptions,
+      },
+    );
+    monaco.languages.typescript.javascriptDefaults.setCompilerOptions(
+      {
+        ...monaco.languages.typescript.javascriptDefaults.getCompilerOptions(),
+        ...compilerOptions,
+      },
+    );
+    monaco.languages.typescript.typescriptDefaults.addExtraLib(
+      REACT_TYPE_DEFINITIONS,
+      "file:///node_modules/@types/react/index.d.ts",
+    );
+    monaco.languages.typescript.javascriptDefaults.addExtraLib(
+      REACT_TYPE_DEFINITIONS,
+      "file:///node_modules/@types/react/index.d.ts",
+    );
+
+    emmetHTML(monaco, ["html"]);
+    emmetCSS(monaco, ["css"]);
+    emmetJSX(monaco, ["javascript", "typescript"]);
+
+    const snippetLanguages = ["javascript", "typescript", "html"];
+    snippetLanguages.forEach((language) => {
+      monaco.languages.registerCompletionItemProvider(language, {
+        provideCompletionItems(
+          model: Monaco["editor"]["ITextModel"],
+          position: Monaco["Position"],
+        ) {
+          const range = model.getWordUntilPosition(position);
+          const replacementRange = new monaco.Range(
+            position.lineNumber,
+            range.startColumn,
+            position.lineNumber,
+            range.endColumn,
+          );
+          return {
+            suggestions: getSnippetsForLanguage(language).map((snippet) => ({
+              label: snippet.label,
+              detail: snippet.detail,
+              kind: monaco.languages.CompletionItemKind.Snippet,
+              insertText: snippet.insertText,
+              insertTextRules:
+                monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+              range: replacementRange,
+            })),
+          };
         },
       });
-      assistantContent = text;
-    } catch (error) {
-      if ((error as Error).name !== "AbortError") {
-        const code = error instanceof AiStreamError ? error.code : "UNKNOWN";
-        if (code === "UNAUTHORIZED") setUsage({ status: "unauthenticated" });
-        if (code === "AI_NOT_CONFIGURED") setUsage({ status: "unconfigured" });
-        setMessages((previous) => previous.map((message) =>
-          message.id === assistantId
-            ? {
-                ...message,
-                text: code === "AI_NOT_CONFIGURED"
-                  ? ""
-                  : error instanceof Error
-                    ? `AI error: ${error.message}`
-                    : "AI request failed",
-                streaming: false,
-                isError: true,
-                ...(code === "UNKNOWN" ? {} : { errorCode: code }),
-              }
-            : message,
-        ));
+    });
+
+    const languageIds = ["python", "java", "go", "cpp"] as const;
+    languageIds.forEach((language) => {
+      monaco.languages.registerCompletionItemProvider(language, {
+        provideCompletionItems: async (
+          model: Monaco["editor"]["ITextModel"],
+          position: Monaco["Position"],
+        ) => {
+          const word = model.getWordUntilPosition(position);
+          const range = new monaco.Range(
+            position.lineNumber,
+            word.startColumn,
+            position.lineNumber,
+            word.endColumn,
+          );
+          const completions = await getLanguageServerCompletions({
+            language,
+            prefix: word.word,
+          });
+          return {
+            suggestions: completions.map((completion) => ({
+              label: completion.label,
+              detail: completion.detail,
+              kind: monaco.languages.CompletionItemKind.Function,
+              insertText: completion.insertText,
+              range,
+            })),
+          };
+        },
+      });
+    });
+
+    monaco.languages.registerInlineCompletionsProvider(
+      ["javascript", "typescript", "html", "css", "json", "markdown", ...languageIds],
+      {
+        async provideInlineCompletions(
+          model: Monaco["editor"]["ITextModel"],
+          position: Monaco["Position"],
+          _context: Monaco["languages"]["InlineCompletionContext"],
+          token: Monaco["CancellationToken"],
+        ) {
+          if (token.isCancellationRequested) return { items: [] };
+          const linePrefix = model.getValueInRange(
+            new monaco.Range(position.lineNumber, 1, position.lineNumber, position.column),
+          );
+          const completion = await getAIInlineCompletion({
+            language: model.getLanguageId(),
+            linePrefix,
+          });
+          if (!completion || token.isCancellationRequested) return { items: [] };
+          return {
+            items: [
+              {
+                insertText: completion.insertText,
+                range: new monaco.Range(
+                  position.lineNumber,
+                  position.column,
+                  position.lineNumber,
+                  position.column,
+                ),
+              },
+            ],
+          };
+        },
+        disposeInlineCompletions() {},
+      },
+    );
+  };
+
+  const handleMonacoMount: OnMount = (editor, monaco) => {
+    monacoEditorRef.current = editor;
+    monacoRef.current = monaco;
+    setEditorContentLeft(editor.getLayoutInfo().contentLeft);
+    editor.onDidLayoutChange(({ contentLeft }) =>
+      setEditorContentLeft(contentLeft),
+    );
+    editor.onDidFocusEditorWidget(() => setIsTerminalFocused(false));
+    focusCreatedFileEditor();
+
+    const syncDocumentStats = () => {
+      const model = editor.getModel();
+      if (!model) return;
+      setEditorDocumentStats({
+        lines: model.getLineCount(),
+        chars: model.getValueLength(),
+      });
+    };
+    const syncSelectionCount = () => {
+      const model = editor.getModel();
+      const selections = editor.getSelections();
+      setEditorSelectionCount(
+        model && selections
+          ? selections.reduce(
+              (count, selection) =>
+                count + model.getValueLengthInRange(selection),
+              0,
+            )
+          : 0,
+      );
+    };
+
+    syncDocumentStats();
+    syncSelectionCount();
+    const position = editor.getPosition();
+    if (position) {
+      setEditorCursor({ line: position.lineNumber, column: position.column });
+    }
+    editor.onDidChangeCursorPosition(({ position: nextPosition }) => {
+      setEditorCursor({
+        line: nextPosition.lineNumber,
+        column: nextPosition.column,
+      });
+    });
+    editor.onDidChangeCursorSelection(syncSelectionCount);
+    editor.onDidChangeModelContent(({ changes }) => {
+      syncDocumentStats();
+      const change = changes.find(
+        (item) =>
+          item.text === ">" &&
+          item.rangeLength === 0 &&
+          item.range.startLineNumber === item.range.endLineNumber,
+      );
+      if (!change) return;
+
+      const model = editor.getModel();
+      if (!model) return;
+      const language = model.getLanguageId();
+      const isJsxFile = /\.(jsx|tsx)$/i.test(model.uri.path);
+      if (
+        language !== "html" &&
+        !(
+          isJsxFile &&
+          (language === "javascript" || language === "typescript")
+        )
+      ) {
+        return;
       }
-    }
-    finally { setMessages((previous) => { const next = previous.map((message) => message.id === assistantId ? { ...message, text: assistantContent || message.text, streaming: false } : message); if (activeFileId) { cacheAiMessages(activeFileId, next); setHistoryCount(next.length); } return next; }); if (assistantContent && conversation?.id) void persistAiMessageWithRetry(conversation.id, { id: assistantId, role: "assistant", text: assistantContent, fileId: activeFileId }); setIsStreaming(false); }
+
+      const lineNumber = change.range.startLineNumber;
+      const column = change.range.startColumn + 1;
+      const linePrefix = model.getValueInRange(
+        new monaco.Range(lineNumber, 1, lineNumber, column),
+      );
+      const tag = linePrefix.match(/<([A-Za-z][\w:.-]*)(?:\s[^<>]*?)?>$/)?.[1];
+      if (!tag || /\/\s*>$/.test(linePrefix)) return;
+      const lineSuffix = model.getValueInRange(
+        new monaco.Range(
+          lineNumber,
+          column,
+          lineNumber,
+          model.getLineMaxColumn(lineNumber),
+        ),
+      );
+      if (new RegExp(`^</${tag}\\s*>`, "i").test(lineSuffix)) return;
+      if (
+        /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/i.test(
+          tag,
+        )
+      ) {
+        return;
+      }
+
+      editor.executeEdits("devpulse-auto-close-tag", [
+        {
+          range: new monaco.Range(lineNumber, column, lineNumber, column),
+          text: `</${tag}>`,
+        },
+      ]);
+      editor.setPosition({ lineNumber, column });
+    });
+    editor.onDidChangeModel(() => {
+      syncDocumentStats();
+      syncSelectionCount();
+      focusCreatedFileEditor();
+      const nextPosition = editor.getPosition();
+      if (nextPosition) {
+        setEditorCursor({
+          line: nextPosition.lineNumber,
+          column: nextPosition.column,
+        });
+      }
+    });
+    editor.addCommand(
+      monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS,
+      () => saveFileRef.current(),
+    );
   };
-  const sendAi = (event: React.FormEvent) => { event.preventDefault(); const rawPrompt = aiInput.trim(); if (!rawPrompt || isStreaming || isLargeFileBlocked || (isLargeFileOpen && !selectionIsSmall) || usageExhausted) return; const commandMatch = AI_COMMANDS.find((command) => rawPrompt.startsWith(command.value)); const prompt = commandMatch ? rawPrompt.slice(commandMatch.value.length).trim() : rawPrompt; const messageSelection = selection; if (commandMatch?.requiresSelection && !messageSelection?.selectedText) setRunOutput("Tip: Select some code first for more precise results"); const message: AiMessage = { id: `user-${Date.now()}`, role: "user", text: prompt, command: commandMatch?.value, fileId: activeFile?.id, selection: messageSelection || undefined }; setMessages((previous) => { const next = [...previous, message]; if (activeFileId) cacheAiMessages(activeFileId, next); setHistoryCount(next.length); return next; }); if (conversation?.id) void persistAiMessageWithRetry(conversation.id, message); setAiInput(""); void streamAiResponse(prompt, commandMatch?.value, messageSelection); };
-  const loadConversation = async (selected: AiConversationSummary) => {
+
+  const writeFileToDisk = async (file: EditorFile, content: string) => {
+    if (editorProjectId === "local-workspace") return;
+    const isLocalFile =
+      editorProjectId === "local-file" || editorProjectId === "local-folder";
+    if (!isLocalFile) return;
+    if (!nativeHandle) {
+      throw new Error("Local file access is unavailable.");
+    }
+    if (!(await ensureWritePermission(nativeHandle.handle))) {
+      throw new Error("Local file access is unavailable.");
+    }
+
+    if (nativeHandle.kind === "file") {
+      if (file.path !== nativeHandle.handle.name) {
+        throw new Error("This file is not part of the selected local file.");
+      }
+      const writer = await nativeHandle.handle.createWritable();
+      await writer.write(content);
+      await writer.close();
+      return;
+    }
+    if (!(await writeFileToDirectory(nativeHandle.handle, file.path, content))) {
+      throw new Error("Local folder access is unavailable.");
+    }
+  };
+
+  const handleGrantFolderAccess = async () => {
     try {
-      const response = await fetch(`${API_BASE}/v1/ai/conversations/${selected.id}/messages?limit=20`, { credentials: "include" });
-      if (!response.ok) throw new Error(`Could not load this AI conversation (${response.status}).`);
-      const body = await response.json() as { messages: AiDbMessage[] };
-      const loaded = body.messages.slice().reverse().map(dbMessageToUi);
-      setConversation(selected); setMessages(loaded); setHistoryCount(loaded.length);
-      if (activeFileId) cacheAiMessages(activeFileId, loaded);
+      let directoryHandle =
+        nativeHandle?.kind === "directory" ? nativeHandle.handle : null;
+      if (!directoryHandle) {
+        const pickerWindow = window as FilePickerWindow;
+        if (!pickerWindow.showDirectoryPicker) {
+          setFsNotice(SAFE_LOCAL_FILE_MESSAGE);
+          return;
+        }
+        directoryHandle = await pickerWindow.showDirectoryPicker({
+          mode: "readwrite",
+        });
+        const storedHandle: NativeEditorHandle = {
+          kind: "directory",
+          handle: directoryHandle,
+        };
+        setNativeHandle(storedHandle);
+        await storeNativeHandle(storedHandle);
+      }
+      const grantedDirectory = directoryHandle;
+      if (!(await ensureWritePermission(grantedDirectory))) {
+        setFsNotice(SAFE_LOCAL_FILE_MESSAGE);
+        return;
+      }
+
+      const remaining: PendingNativeOperation[] = [];
+      for (const operation of pendingNativeOperations) {
+        try {
+          if (operation.kind === "file") {
+            const file = treeFiles.find((item) => item.id === operation.fileId);
+            if (!file) continue;
+            const content = fileContents[file.id] ?? "";
+            if (!(await writeFileToDirectory(grantedDirectory, file.path, content))) {
+              remaining.push(operation);
+              continue;
+            }
+            setDraftFileIds((current) => {
+              const next = new Set(current);
+              next.delete(file.id);
+              return next;
+            });
+            await saveFileContent(file.id);
+          } else if (operation.kind === "folder") {
+            if (!(await createDirectoryPath(grantedDirectory, operation.path))) {
+              remaining.push(operation);
+            }
+          } else if (operation.kind === "delete") {
+            if (!(await removeFileFromDirectory(grantedDirectory, operation.path))) {
+              remaining.push(operation);
+            }
+          } else if (operation.kind === "folder-delete") {
+            if (!(await removeDirectoryFromDirectory(grantedDirectory, operation.path))) {
+              remaining.push(operation);
+            }
+          } else if (operation.kind === "folder-rename") {
+            let copied = await createDirectoryPath(grantedDirectory, operation.newPath);
+            for (const folderPath of treeFolders.filter(
+              (path) => path === operation.newPath || path.startsWith(`${operation.newPath}/`),
+            )) {
+              copied =
+                (await createDirectoryPath(grantedDirectory, folderPath)) && copied;
+            }
+            for (const file of treeFiles.filter(
+              (item) => item.path.startsWith(`${operation.newPath}/`),
+            )) {
+              const content = fileContents[file.id] ?? "";
+              copied =
+                (await writeFileToDirectory(grantedDirectory, file.path, content)) &&
+                copied;
+            }
+            if (!copied) {
+              remaining.push(operation);
+            } else if (
+              !(await removeDirectoryFromDirectory(grantedDirectory, operation.oldPath))
+            ) {
+              remaining.push(operation);
+            } else {
+              const movedIds = treeFiles
+                .filter((file) => file.path.startsWith(`${operation.newPath}/`))
+                .map((file) => file.id);
+              setDraftFileIds((current) => {
+                const next = new Set(current);
+                movedIds.forEach((id) => next.delete(id));
+                return next;
+              });
+            }
+          } else if (operation.kind === "rename") {
+            const file = treeFiles.find((item) => item.id === operation.fileId);
+            if (!file) continue;
+            const content = fileContents[file.id] ?? "";
+            if (
+              !(await writeFileToDirectory(
+                grantedDirectory,
+                operation.newPath,
+                content,
+              ))
+            ) {
+              remaining.push(operation);
+              continue;
+            }
+            const parts = operation.oldPath.split("/").filter(Boolean);
+            const oldParent = await getDirectoryForPath(
+              grantedDirectory,
+              parts.slice(0, -1).join("/"),
+              false,
+            );
+            await oldParent.removeEntry(parts[parts.length - 1]!);
+            setDraftFileIds((current) => {
+              const next = new Set(current);
+              next.delete(file.id);
+              return next;
+            });
+          }
+        } catch (error) {
+          console.error("Unable to finish a pending local file operation.", error);
+          remaining.push(operation);
+        }
+      }
+      setPendingNativeOperations(remaining);
+      setFsNotice(remaining.length ? SAFE_LOCAL_FILE_MESSAGE : null);
     } catch (error) {
-      showRetryableApiError("AI conversation could not be loaded", error, () => void loadConversation(selected));
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      console.error("Unable to grant local folder access.", error);
+      setFsNotice(SAFE_LOCAL_FILE_MESSAGE);
     }
   };
-  const exportConversation = async () => {
-    if (!conversation) return;
-    const selectedConversation = conversation;
+
+  const handleSaveCopy = () => {
+    const file =
+      activeFile ??
+      treeFiles.find((item) => draftFileIds.has(item.id));
+    if (!file) return;
     try {
-      const response = await fetch(`${API_BASE}/v1/ai/conversations/${selectedConversation.id}/export`, { credentials: "include" });
-      if (!response.ok) throw new Error(`Could not export this AI conversation (${response.status}).`);
-      const blob = await response.blob();
+      const blob = new Blob([fileContents[file.id] ?? ""], {
+        type: "text/plain;charset=utf-8",
+      });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `devpulse-ai-${new Date().toISOString().slice(0, 10)}.md`;
+      link.download = file.name;
       link.click();
       URL.revokeObjectURL(url);
     } catch (error) {
-      showRetryableApiError("AI conversation could not be exported", error, () => void exportConversation());
+      console.error("Unable to download a copy of the draft file.", error);
+      setFsNotice("Your draft is safe in the editor. The browser could not download a copy.");
     }
   };
-  const copyMessage = async (message: AiMessage) => { await navigator.clipboard.writeText(extractCode(message.text)); setCopiedId(message.id); window.setTimeout(() => setCopiedId(null), 1400); };
-  const handleContextAction = async (action: "new" | "rename" | "delete" | "copy", file: EditorFile) => {
-    setContextMenu(null);
-    if (action === "new") setIsCreatingFile(true);
-    else if (action === "copy") await navigator.clipboard.writeText(file.path);
-    else if (action === "delete") { if (window.confirm(`Delete ${file.path}?`)) await deleteFile(file.id); }
-    else {
-      const nextPath = window.prompt("Rename file", file.path);
-      if (nextPath && nextPath !== file.path) {
-        try {
-          const browserServices = process.env.NEXT_PUBLIC_DATA_MODE === "local"
-            ? await getServices().catch(() => null)
-            : null;
-          if (browserServices && file.origin !== "new") {
-            await browserServices.files.renameFile(file.apiFileId || file.id, nextPath);
-          } else {
-            const response = await fetch(`${API_BASE}/v1/files/${file.id}`, { method: "PATCH", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: nextPath, expectedVersion: file.apiVersion ?? file.version }) });
-            if (!response.ok) throw new Error(`Could not rename the file (${response.status}).`);
-          }
-          await loadEditorProject();
-        } catch (error) {
-          const message = error instanceof Error ? error.message : "Rename could not be completed.";
-          setRunOutput(message);
-          addToast({
-            variant: "error",
-            title: "Rename failed",
-            message,
-            duration: 0,
-            action: { label: "Retry", onClick: () => void handleContextAction("rename", file) },
-          });
+
+  const closeProjectNow = async (discardChanges: boolean) => {
+    setSaveError(null);
+    if (!discardChanges) {
+      setIsSaving(true);
+      try {
+        for (const file of dirtyFiles) {
+          await writeFileToDisk(file, fileContents[file.id] || "");
+          await saveFileContent(file.id);
         }
+      } catch (error) {
+        console.error("Unable to save the local editor project.", error);
+        setSaveError(SAFE_LOCAL_FILE_MESSAGE);
+        setFsNotice(SAFE_LOCAL_FILE_MESSAGE);
+        setIsSaving(false);
+        return;
       }
+      setIsSaving(false);
     }
-  };
-  const createFile = async (event: React.FormEvent) => { event.preventDefault(); if (!newFileName.trim()) return; await createNewFile(newFileName.trim(), newFileName.trim(), ""); setNewFileName(""); setIsCreatingFile(false); };
-  const fileTree = useMemo(() => {
-    const roots: Array<{ kind: "folder" | "file"; label: string; path: string; file?: EditorFile; children?: EditorFile[] }> = []; const folders = new Map<string, EditorFile[]>();
-    filteredFiles.forEach((file) => { const parts = file.path.split(/[\\/]/); if (parts.length === 1) roots.push({ kind: "file", label: file.name, path: file.path, file }); else { const folder = parts.slice(0, -1).join("/"); folders.set(folder, [...(folders.get(folder) || []), file]); } });
-    folders.forEach((children, path) => roots.push({ kind: "folder", label: path.split(/[\\/]/).pop() || path, path, children })); return roots.sort((left, right) => left.kind.localeCompare(right.kind) || left.label.localeCompare(right.label));
-  }, [filteredFiles]);
-  const closeImagePreview = () => { if (imagePreview) URL.revokeObjectURL(imagePreview.url); setImagePreview(null); };
-  const conflictFile = conflict ? openFiles.find((file) => file.id === conflict.fileId) : undefined;
-  const keepMine = async () => { if (!conflictFile || !conflict) return; setSaveState("saving"); try { await saveFileContent(conflictFile.id, conflict.mine, true); setConflictedFileIds((previous) => previous.filter((id) => id !== conflictFile.id)); setConflict(null); setSaveState("saved"); } catch (error) { const message = error instanceof Error ? error.message : "Force save failed"; setSaveState("error"); setRunOutput(message); addToast({ variant: "error", title: "Save failed", message, duration: 0, action: { label: "Retry", onClick: () => void keepMine() } }); } };
-  const keepTheirs = async () => { setConflict(null); setConflictedFileIds((previous) => conflict ? previous.filter((id) => id !== conflict.fileId) : previous); await loadEditorProject(); setSaveState("idle"); };
-  const restoreRevision = async (revision: RevisionSummary, content: string) => {
-    if (!activeFile || activeFile.origin !== FileOrigin.API) return;
-    setSaveState("saving");
     try {
-      const response = await fetch(`${API_BASE}/v1/files/${activeFile.apiFileId || activeFile.id}/restore`, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ revisionId: revision.id, expectedVersion: activeFile.version }) });
-      const body = await response.json() as { file?: { version: number }; error?: string };
-      if (!response.ok) throw new Error(body.error || "Unable to restore revision");
-      updateFileContent(activeFile.id, content);
-      await loadEditorProject();
-      setIsRevisionPanelOpen(false); setSaveState("saved"); setAiApplyNotice(`Restored to v${revision.version} ✓ (now saved as v${body.file?.version ?? activeFile.version + 1})`); window.setTimeout(() => setAiApplyNotice(null), 4000); window.setTimeout(() => setSaveState("idle"), 2000);
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : "Unable to restore revision.";
-      setSaveState("error");
-      setAiApplyNotice(message);
-      addToast({
-        variant: "error",
-        title: "Revision not restored",
-        message,
-        duration: 0,
-        action: { label: "Retry", onClick: () => void restoreRevision(revision, content) },
-      });
+      await clearNativeHandle();
+    } catch (error) {
+      console.error("Unable to clear saved file access.", error);
+    }
+    setNativeHandle(null);
+    closeEditorProject();
+    setSearchMode(null);
+    setPendingSearchJump(null);
+    setIsClosePromptOpen(false);
+  };
+
+  const requestCloseProject = () => {
+    if (dirtyFiles.length > 0) {
+      setIsClosePromptOpen(true);
+      return;
+    }
+    void closeProjectNow(true);
+  };
+
+  useEffect(() => {
+    const handleEditorShortcut = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        if (searchMode !== null) {
+          event.preventDefault();
+          if (searchMode === "file") closeFileFind();
+          else setSearchMode(null);
+        }
+        return;
+      }
+      if (searchMode === "file" && event.key === "F3") {
+        event.preventDefault();
+        navigateFileSearch(event.shiftKey ? -1 : 1);
+        return;
+      }
+      if (searchMode === "file" && event.altKey) {
+        const key = event.key.toLowerCase();
+        if (key === "c") toggleFindOption("case");
+        else if (key === "w") toggleFindOption("word");
+        else if (key === "r") toggleFindOption("regex");
+        else return;
+        event.preventDefault();
+        return;
+      }
+      if (isTypingTarget(event.target)) return;
+      const key = event.key.toLowerCase();
+      if (
+        key === "z" &&
+        (event.ctrlKey || event.metaKey) &&
+        replaceUndoRef.current &&
+        replaceUndoRef.current.fileId === activeFile?.id &&
+        currentCode === replaceUndoRef.current.after
+      ) {
+        event.preventDefault();
+        updateFileContent(
+          replaceUndoRef.current.fileId,
+          replaceUndoRef.current.before,
+        );
+        replaceUndoRef.current = null;
+        return;
+      }
+
+      const shortcut = SHORTCUTS.find(
+        (candidate) =>
+          !candidate.global &&
+          !candidate.monaco &&
+          matchesShortcut(event, candidate),
+      );
+      if (!shortcut || isTypingTarget(event.target)) return;
+      if (shortcut.action.startsWith("tab-")) {
+        const tabNumber = Number(shortcut.action.slice(4));
+        const target =
+          tabNumber === 9
+            ? sortedOpenFiles[sortedOpenFiles.length - 1]
+            : sortedOpenFiles[tabNumber - 1];
+        if (target) setActiveFileId(target.id);
+        event.preventDefault();
+        return;
+      }
+
+      switch (shortcut.action) {
+        case "quick-open":
+          setSearchQuery("");
+          setQuickOpenSelection(0);
+          setSearchMode("quick-open");
+          break;
+        case "find-file":
+          openFileFind();
+          break;
+        case "search-files":
+          setSearchQuery("");
+          setSearchMode("workspace");
+          setIsFileTreeOpen(true);
+          break;
+        case "save-file":
+          saveFileRef.current();
+          break;
+        case "open-ai":
+        case "toggle-ai-drawer":
+          setIsAiDrawerOpen(shortcut.action === "open-ai" ? true : (open) => !open);
+          if (shortcut.action === "open-ai") {
+            window.requestAnimationFrame(() => aiQueryInputRef.current?.focus());
+          }
+          break;
+        case "toggle-explorer":
+          setIsFileTreeOpen((open) => !open);
+          break;
+        case "toggle-terminal":
+          setIsTerminalOpen((open) => !open);
+          break;
+        case "focus-explorer":
+          setIsFileTreeOpen(true);
+          window.requestAnimationFrame(() =>
+            document.querySelector<HTMLButtonElement>(".editor-explorer-pane button")?.focus(),
+          );
+          break;
+        case "source-control":
+          setPage("repositories");
+          break;
+        case "split-editor":
+          setIsSplitEditor((split) => !split);
+          break;
+        case "open-folder":
+          openFolderRef.current();
+          break;
+        case "new-file":
+          setIsCreatingFile(true);
+          setIsFileTreeOpen(true);
+          break;
+        case "new-folder":
+          setIsCreatingFolder(true);
+          setIsFileTreeOpen(true);
+          break;
+        case "close-tab":
+          if (activeFile) closeFileFromEditor(activeFile.id);
+          break;
+        case "previous-tab":
+        case "next-tab": {
+          if (sortedOpenFiles.length === 0) break;
+          const activeIndex = sortedOpenFiles.findIndex(
+            (file) => file.id === activeFile?.id,
+          );
+          const direction = shortcut.action === "next-tab" ? 1 : -1;
+          const nextIndex =
+            (activeIndex + direction + sortedOpenFiles.length) %
+            sortedOpenFiles.length;
+          setActiveFileId(sortedOpenFiles[nextIndex]!.id);
+          break;
+        }
+        case "go-to-symbol":
+          if (!monacoEditorRef.current) return;
+          monacoEditorRef.current.trigger("keyboard", "editor.action.quickOutline", null);
+          break;
+        case "go-to-line":
+          if (!monacoEditorRef.current) return;
+          monacoEditorRef.current.trigger("keyboard", "editor.action.gotoLine", null);
+          break;
+        case "toggle-word-wrap":
+          setEditorSettings((settings) => ({
+            ...settings,
+            wordWrap: !settings.wordWrap,
+          }));
+          break;
+        case "font-size-up":
+          setEditorSettings((settings) => ({
+            ...settings,
+            fontSize: Math.min(20, settings.fontSize + 1),
+          }));
+          break;
+        case "font-size-down":
+          setEditorSettings((settings) => ({
+            ...settings,
+            fontSize: Math.max(10, settings.fontSize - 1),
+          }));
+          break;
+        case "font-size-reset":
+          setEditorSettings((settings) => ({ ...settings, fontSize: 12 }));
+          break;
+        case "focus-mode":
+          setIsZenMode((mode) => !mode);
+          break;
+        case "settings":
+          setIsSettingsOpen(true);
+          break;
+        case "replace-file":
+          if (searchMode !== "file") openFileFind();
+          setIsReplaceOpen((open) => !open);
+          break;
+        case "replace-all":
+          if (searchMode !== "file") return;
+          replaceAllFindMatches();
+          break;
+        default:
+          return;
+      }
+      event.preventDefault();
+    };
+    window.addEventListener("keydown", handleEditorShortcut);
+    return () => {
+      window.removeEventListener("keydown", handleEditorShortcut);
+    };
+  }, [
+    closeFileFind,
+    currentCode,
+    activeFile,
+    navigateFileSearch,
+    closeFileFromEditor,
+    openFileFind,
+    replaceAllFindMatches,
+    searchMode,
+    setPage,
+    setIsTerminalOpen,
+    setIsAiDrawerOpen,
+    setIsFileTreeOpen,
+    sortedOpenFiles,
+    setActiveFileId,
+    toggleFindOption,
+    updateFileContent,
+  ]);
+
+  const openWorkspaceSearchMatch = (match: WorkspaceSearchMatch) => {
+    setPendingSearchJump({
+      fileId: match.file.id,
+      line: match.line,
+      column: match.column,
+    });
+    openFileInEditor(match.file);
+    setSearchMode(null);
+  };
+
+  const openQuickOpenItem = (
+    item: (typeof quickOpenItems)[number] | undefined,
+  ) => {
+    if (!item) return;
+    if (item.kind === "file") {
+      openFileInEditor(item.file);
+      setSelectedFolder(item.path.split("/").slice(0, -1).join("/"));
+      setSearchMode(null);
+      return;
+    }
+
+    setSelectedFolder(item.path);
+    setIsFileTreeOpen(true);
+    setCollapsedFolders((previous) => {
+      const next = new Set(previous);
+      const segments = item.path.split("/");
+      for (let index = 1; index <= segments.length; index++) {
+        next.delete(segments.slice(0, index).join("/"));
+      }
+      return next;
+    });
+    setSearchMode(null);
+  };
+
+  const handleSearchInputKeyDown = (
+    event: React.KeyboardEvent<HTMLInputElement>,
+  ) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (searchMode === "file") closeFileFind();
+      else setSearchMode(null);
+      return;
+    }
+    if (searchMode === "file" && event.key === "ArrowDown") {
+      event.preventDefault();
+      setSearchQuery(findControllerRef.current!.historyMove(1));
+      setFindHistoryTick((tick) => tick + 1);
+      return;
+    }
+    if (searchMode === "file" && event.key === "ArrowUp") {
+      event.preventDefault();
+      setSearchQuery(findControllerRef.current!.historyMove(-1));
+      setFindHistoryTick((tick) => tick + 1);
+      return;
+    }
+    if (searchMode === "file" && event.key === "F3") {
+      event.preventDefault();
+      navigateFileSearch(event.shiftKey ? -1 : 1);
+      return;
+    }
+    if (
+      searchMode === "file" &&
+      event.key === "Enter" &&
+      event.altKey &&
+      event.ctrlKey
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      replaceAllFindMatches();
+      return;
+    }
+    if (
+      searchMode === "file" &&
+      event.key === "Enter" &&
+      activeFileMatches.length > 0
+    ) {
+      event.preventDefault();
+      navigateFileSearch(event.shiftKey ? -1 : 1);
+      return;
+    }
+    if (searchMode === "file" && event.altKey) {
+      const key = event.key.toLowerCase();
+      if (key === "c") toggleFindOption("case");
+      else if (key === "w") toggleFindOption("word");
+      else if (key === "r") toggleFindOption("regex");
+      else return;
+      event.preventDefault();
+      return;
+    }
+    if (searchMode !== "quick-open") return;
+
+    if (event.key === "ArrowDown" && quickOpenItems.length > 0) {
+      event.preventDefault();
+      setQuickOpenSelection((index) => (index + 1) % quickOpenItems.length);
+    } else if (event.key === "ArrowUp" && quickOpenItems.length > 0) {
+      event.preventDefault();
+      setQuickOpenSelection(
+        (index) => (index - 1 + quickOpenItems.length) % quickOpenItems.length,
+      );
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      openQuickOpenItem(quickOpenItems[quickOpenSelection]);
     }
   };
 
-  if (isEditorLoading || (!isEditorProjectOpen && !editorError && !isOfflineMode)) return <ProjectLoadingSkeleton />;
-  if (editorError && !isEditorProjectOpen) return <div className="flex h-[calc(100vh-3.5rem)] items-center justify-center bg-[#0A0A0F]"><APIErrorState message={editorError} onRetry={() => void loadEditorProject()} onWorkOffline={() => { setIsOfflineMode(true); setIsEditorProjectOpen(true); }} /></div>;
+  // Dynamic AI Chat
+  const handleSendAi = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!aiQuery.trim()) return;
 
-  if (!isEditorProjectOpen) return <div className="flex h-[calc(100vh-3.5rem)] items-center justify-center bg-[#08080d] p-6 text-[#d6d6e6]"><div className="w-full max-w-xl border border-[#28243c] bg-[#101017] p-8 shadow-2xl"><div className="mb-7 flex items-center gap-4 border-b border-[#252238] pb-6"><div className="flex h-12 w-12 items-center justify-center bg-[#7C3AED] text-white"><Sparkles /></div><div><h1 className="text-2xl font-bold text-white">Devpulse Editor</h1><p className="mt-1 text-xs text-slate-400">Open a project, local file, or folder to begin.</p></div></div>{editorError && <p className="mb-4 text-xs text-red-400">{editorError}</p>}{isEditorLoading && <p className="mb-4 text-xs text-cyan-400">Loading project...</p>}<div className="grid gap-2 sm:grid-cols-3"><button onClick={() => folderInputRef.current?.click()} className="flex flex-col items-center gap-2 border border-[#2b2940] bg-[#171522] p-4 text-xs"><FolderOpen className="text-cyan-400" />Folder</button><button onClick={() => fileInputRef.current?.click()} className="flex flex-col items-center gap-2 border border-[#2b2940] bg-[#171522] p-4 text-xs"><File className="text-purple-400" />File</button><button onClick={() => setIsCreatingFile(true)} className="flex flex-col items-center gap-2 border border-[#2b2940] bg-[#171522] p-4 text-xs"><FilePlus className="text-amber-400" />New file</button></div>{isCreatingFile && <form onSubmit={createFile} className="mt-5 flex gap-2"><input autoFocus value={newFileName} onChange={(event) => setNewFileName(event.target.value)} placeholder="src/index.ts" className="min-w-0 flex-1 border border-[#332b50] bg-[#0d0d16] px-3 py-2 text-xs text-white" /><button className="bg-[#7C3AED] px-4 text-xs font-bold text-white">Create</button></form>}<input ref={fileInputRef} type="file" className="hidden" onChange={handleNativeFileSelect} /><input ref={folderInputRef} type="file" className="hidden" multiple onChange={handleNativeFolderSelect} {...({ webkitdirectory: "", directory: "" } as React.InputHTMLAttributes<HTMLInputElement>)} /></div></div>;
+    const userPrompt = aiQuery.trim();
+    setAiHistory((prev) => [...prev, { sender: "You", text: userPrompt }]);
+    setAiQuery("");
+    setIsAiLoading(true);
+    try {
+      const result = await sendAssistantPreview({
+        prompt: userPrompt,
+        projectName: loadedProjectName || "Local workspace",
+        activePath: activeFile?.path || null,
+        code: currentCode,
+      });
+      setAiHistory((prev) => [
+        ...prev,
+        {
+          sender: "Devpulse AI",
+          text: result.text,
+          code: result.code,
+        },
+      ]);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Assistant preview failed.";
+      setAiHistory((prev) => [
+        ...prev,
+        { sender: "Devpulse AI", text: `Unable to respond: ${message}` },
+      ]);
+      addToast({ type: "error", title: "Assistant preview failed", description: message });
+    } finally {
+      setIsAiLoading(false);
+    }
+  };
 
-  return (
-    <div
-      aria-busy="false"
-      className="flex h-[calc(100vh-3.5rem)] min-h-0 flex-col overflow-hidden bg-[#0A0A0F] font-mono text-xs text-slate-300"
-    >
-      <input
-        ref={fileInputRef}
-        type="file"
-        className="hidden"
-        onChange={handleNativeFileSelect}
-      />
-      <input
-        ref={folderInputRef}
-        type="file"
-        className="hidden"
-        multiple
-        onChange={handleNativeFolderSelect}
-        {...({
-          webkitdirectory: "",
-          directory: "",
-        } as React.InputHTMLAttributes<HTMLInputElement>)}
-      />
-      <div
-        role="tablist"
-        aria-label="Open files"
-        className="flex h-10 shrink-0 items-stretch overflow-x-auto border-b border-[#28243c] bg-[#11111a]"
-      >
-        {openFiles.length === 0 ? (
-          <div className="flex items-center px-4 text-slate-600">
-            No files open
-          </div>
-        ) : (
-          openFiles.map((file, index) => (
-            <button
-              role="tab"
-              aria-selected={file.id === activeFileId}
-              tabIndex={file.id === activeFileId ? 0 : -1}
-              key={file.id}
-              onKeyDown={(event) => {
-                if (event.ctrlKey && event.key === "Tab") {
-                  event.preventDefault();
-                  const direction = event.shiftKey ? -1 : 1;
-                  const nextFile =
-                    openFiles[
-                      (index + direction + openFiles.length) % openFiles.length
-                    ];
-                  if (nextFile) setActiveFileId(nextFile.id);
-                }
-              }}
-              onClick={() => setActiveFileId(file.id)}
-              onMouseDown={(event) => {
-                if (event.button === 1) {
-                  event.preventDefault();
-                  closeEditorFile(file.id);
-                }
-              }}
-              className={`group flex min-w-[128px] max-w-[240px] items-center gap-2 border-r border-[#28243c] px-3 text-left ${file.id === activeFileId ? "border-t-2 border-t-[#7C3AED] bg-[#0A0A0F] text-white" : "text-slate-500 hover:bg-[#1a1a2e]"}`}
-            >
-              <FileTypeIcon file={file} className="h-3.5 w-3.5 shrink-0" />
-              {file.id === activeFileId && saveState === "saving" ? (
-                <LoaderCircle className="h-3 w-3 shrink-0 animate-spin text-purple-300" />
-              ) : (
-                file.modified && (
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#a78bfa]" />
-                )
-              )}
-              <span className="truncate">{file.name}</span>
-              {presenceByFile[file.apiFileId || file.id]?.name && (
-                <span
-                  title={`${presenceByFile[file.apiFileId || file.id]?.name} is editing this file`}
-                  className="shrink-0 rounded-full bg-amber-400/20 px-1 text-[9px] text-amber-200"
-                >
-                  {
-                    presenceByFile[file.apiFileId || file.id]?.name?.split(
-                      " ",
-                    )[0]
-                  }
-                </span>
-              )}
-              <OriginBadge origin={file.origin} />
-              <span
-                onClick={(event) => {
-                  event.stopPropagation();
-                  closeEditorFile(file.id);
-                }}
-                className="ml-auto hidden group-hover:block"
-              >
-                <X className="h-3.5 w-3.5" />
-              </span>
-            </button>
-          ))
-        )}
-      </div>
-      <div className="flex min-h-0 flex-1">
-        <aside className="flex w-[208px] shrink-0 flex-col border-r border-[#28243c] bg-[#11111a]">
-          <div className="flex h-9 items-center justify-between border-b border-[#28243c] px-3 text-[10px] font-bold tracking-widest text-slate-400">
-            <span>EXPLORER</span>
-            <div className="flex gap-1">
-              <button title="New file" onClick={() => setIsCreatingFile(true)}>
-                <FilePlus className="h-3.5 w-3.5" />
-              </button>
-              <button title="New folder">
-                <FolderPlus className="h-3.5 w-3.5" />
-              </button>
-              <button title="Refresh" onClick={() => void loadEditorProject()}>
-                <RefreshCw className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 border-b border-[#28243c] px-3 py-2 text-[11px] font-bold text-white">
-            <ChevronDown className="h-3 w-3" />
-            <FolderOpen className="h-3.5 w-3.5 text-cyan-400" />
-            <span className="truncate">{loadedProjectName || "PROJECT"}</span>
-          </div>
-          <div
-            role="tree"
-            aria-label="Project files"
-            className="flex-1 overflow-y-auto py-1"
-          >
-            {fileTree.map((item) =>
-              item.kind === "folder" ? (
-                <div key={item.path}>
-                  <button
-                    role="treeitem"
-                    aria-expanded={Boolean(expandedFolders[item.path])}
-                    onKeyDown={(event) => {
-                      if (
-                        event.key === "Enter" ||
-                        event.key === "ArrowRight" ||
-                        event.key === "ArrowLeft"
-                      ) {
-                        event.preventDefault();
-                        setExpandedFolders((previous) => ({
-                          ...previous,
-                          [item.path]:
-                            event.key === "ArrowRight"
-                              ? true
-                              : event.key === "ArrowLeft"
-                                ? false
-                                : !previous[item.path],
-                        }));
-                      }
-                    }}
-                    onClick={() =>
-                      setExpandedFolders((previous) => ({
-                        ...previous,
-                        [item.path]: !previous[item.path],
-                      }))
-                    }
-                    className="flex w-full items-center gap-1 px-2 py-1 text-left text-slate-400"
-                  >
-                    {expandedFolders[item.path] ? (
-                      <ChevronDown className="h-3 w-3" />
-                    ) : (
-                      <ChevronRight className="h-3 w-3" />
-                    )}
-                    <Folder className="h-4 w-4 text-amber-300" />
-                    <span>{item.label}</span>
-                  </button>
-                  {expandedFolders[item.path] &&
-                    item.children?.map((file) => (
-                      <FileRow
-                        key={file.id}
-                        file={file}
-                        active={file.id === activeFileId}
-                        onOpen={() => openFileInEditor(file)}
-                        onMenu={(event) => {
-                          event.preventDefault();
-                          setContextMenu({
-                            x: event.clientX,
-                            y: event.clientY,
-                            file,
-                          });
-                        }}
-                      />
-                    ))}
-                </div>
-              ) : item.file ? (
-                <FileRow
-                  key={item.file.id}
-                  file={item.file}
-                  active={item.file.id === activeFileId}
-                  onOpen={() => openFileInEditor(item.file!)}
-                  onMenu={(event) => {
-                    event.preventDefault();
-                    setContextMenu({
-                      x: event.clientX,
-                      y: event.clientY,
-                      file: item.file!,
-                    });
-                  }}
-                />
-              ) : null,
-            )}
-            {unreadableFiles.map((file) => {
-              const previewFile = imageFiles[file.path];
-              return (
-                <UnreadableFileRow
-                  key={`unreadable-${file.path}`}
-                  file={file}
-                  onPreview={
-                    previewFile
-                      ? () => openImagePreview(previewFile)
-                      : undefined
-                  }
-                />
-              );
-            })}
-            {!treeFiles.length && !unreadableFiles.length && (
-              <div className="px-3 py-6 text-center text-[10px] text-slate-600">
-                No files loaded.
+  // Editor welcome screen shown before a project is opened.
+  if (!isEditorProjectOpen) {
+    return (
+      <div className="editor-welcome-root relative flex h-full min-h-0 w-full flex-col items-center overflow-y-auto overflow-x-hidden bg-ide-app-content-bg bg-grid-pattern px-3 py-3.5 font-sans text-ide-text sm:px-4 sm:py-4 lg:px-8 lg:py-8">
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_18%_12%,color-mix(in_srgb,var(--ide-color-accent)_8%,transparent),transparent_38%),radial-gradient(ellipse_at_82%_72%,color-mix(in_srgb,var(--ide-color-secondary)_10%,transparent),transparent_44%)]" />
+        <div className="pointer-events-none absolute inset-x-[8%] top-[8%] h-40 rounded-full bg-[color-mix(in_srgb,var(--ide-color-secondary)_7%,transparent)] blur-3xl" />
+        {/* Hidden Native File & Folder Inputs */}
+        <input
+          type="file"
+          ref={fileInputRef}
+          onChange={handleNativeFileSelect}
+          className="hidden"
+        />
+        <input
+          type="file"
+          // @ts-expect-error webkitdirectory is standard in Chromium browsers
+          webkitdirectory=""
+          directory=""
+          multiple
+          ref={folderInputRef}
+          onChange={handleNativeFolderSelect}
+          className="hidden"
+        />
+
+        <div className="editor-welcome-card relative z-10 my-auto w-full max-w-5xl shrink-0 rounded-[22px] border border-ide-border bg-gradient-to-br from-ide-surface-raised via-ide-tab-inactive to-ide-panel shadow-[0_36px_100px_var(--ide-color-shadow-strong),0_14px_42px_color-mix(in_srgb,var(--ide-color-secondary)_11%,transparent),inset_0_1px_0_var(--ide-color-border-subtle)] ring-1 ring-ide-shadow-color backdrop-blur-xl sm:rounded-2xl lg:rounded-[28px]">
+          <div className="editor-welcome-accent" aria-hidden="true" />
+          <div className="editor-welcome-content space-y-4 p-3.5 lg:space-y-8 lg:p-10">
+            {isEditorLoading && (
+              <div className="flex items-center gap-2 rounded-lg border border-[color-mix(in_srgb,var(--ide-color-accent)_20%,transparent)] bg-[color-mix(in_srgb,var(--ide-color-accent)_5%,transparent)] px-3 py-2 text-xs text-ide-accent">
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                Loading your project…
               </div>
             )}
-          </div>
-        </aside>
-        <main className="flex min-w-0 flex-1 flex-col">
-          <div className="flex min-h-0 flex-1 flex-col">
-            <div className="flex min-h-0 flex-1">
-              <div className="min-w-0 flex-1">
-                {activeFile ? (
-                  <MonacoEditor
-                    height="100%"
-                    language={monacoLanguageForFile(activeFile, isLargeFile)}
-                    theme="devpulse-dark"
-                    value={activeContent}
-                    onMount={(editor, monaco) => {
-                      const fileId = activeFile.apiFileId || activeFile.id;
-                      const readSelection = (): SelectionSnapshot | null => {
-                        const current = editor.getSelection();
-                        if (!current) return null;
-                        return {
-                          startLineNumber: current.startLineNumber,
-                          startColumn: current.startColumn,
-                          endLineNumber: current.endLineNumber,
-                          endColumn: current.endColumn,
-                          selectedText:
-                            editor.getModel()?.getValueInRange(current) || "",
-                        };
-                      };
-                      editorRef.current = {
-                        trigger: editor.trigger.bind(editor),
-                        getSelection: readSelection,
-                      };
-                      monaco.editor.defineTheme(
-                        "devpulse-dark",
-                        DEVPULSE_MONACO_THEME,
-                      );
-                      monaco.editor.setTheme("devpulse-dark");
-                      editor.onDidChangeCursorPosition((event) => {
-                        setCursor(event.position);
-                        setSelection(readSelection());
-                        cursorPositionsRef.current[fileId] = {
-                          line: event.position.lineNumber,
-                          col: event.position.column,
-                        };
-                        queueSessionSave();
-                      });
-                      editor.onDidChangeCursorSelection(() =>
-                        setSelection(readSelection()),
-                      );
-                      editor.onDidScrollChange((event) => {
-                        if (event.scrollTopChanged) {
-                          scrollPositionsRef.current[fileId] = event.scrollTop;
-                          queueSessionSave();
-                        }
-                      });
-                      window.setTimeout(() => {
-                        const savedScrollTop =
-                          scrollPositionsRef.current[fileId];
-                        const savedCursor = cursorPositionsRef.current[fileId];
-                        if (savedScrollTop !== undefined)
-                          editor.setScrollTop(savedScrollTop);
-                        if (savedCursor) {
-                          const position = {
-                            lineNumber: savedCursor.line,
-                            column: savedCursor.col,
-                          };
-                          editor.setPosition(position);
-                          editor.revealPositionInCenter(position);
-                        }
-                      }, 100);
-                    }}
-                    onChange={(value) => {
-                      if (activeFile.origin !== FileOrigin.READONLY)
-                        updateFileContent(activeFile.id, value || "");
-                    }}
-                    options={{
-                      minimap: { enabled: true },
-                      lineNumbers: "on",
-                      wordWrap: "off",
-                      tabSize: 2,
-                      bracketPairColorization: { enabled: true },
-                      smoothScrolling: true,
-                      cursorSmoothCaretAnimation: "on",
-                      fontFamily: "JetBrains Mono",
-                      fontSize: 13,
-                      fontLigatures: true,
-                      padding: { top: 12, bottom: 12 },
-                      automaticLayout: true,
-                      readOnly: activeFile.origin === FileOrigin.READONLY,
-                    }}
+            {editorError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-[color-mix(in_srgb,var(--ide-color-danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--ide-color-danger)_10%,transparent)] px-3 py-2 text-xs text-ide-danger"
+              >
+                {editorError}
+              </div>
+            )}
+            <header className="editor-welcome-header flex flex-col gap-2 border-b border-ide-border-subtle pb-4 lg:flex-row lg:items-center lg:justify-between lg:gap-5 lg:pb-7">
+              <div className="flex min-w-0 items-center gap-4">
+                <div
+                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-white/10 bg-[#0D1117] shadow-[0_10px_26px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.14)] lg:h-14 lg:w-14"
+                >
+                  <Image
+                    src="/devpulse-synapse-mark.svg"
+                    alt="Devpulse logo"
+                    width={48}
+                    height={48}
+                    className="h-10 w-10 lg:h-12 lg:w-12"
                   />
-                ) : (
-                  <div className="flex h-full items-center justify-center text-slate-600">
-                    No file selected.
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                    <h1 className="text-[21px] font-bold tracking-tight lg:text-[28px]">
+                      <span className="bg-gradient-to-r from-ide-text-strong via-ide-text to-ide-secondary bg-clip-text text-transparent">
+                        Maestro
+                      </span>{" "}
+                      <span className="text-ide-text-strong">Code Studio</span>
+                    </h1>
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-[color-mix(in_srgb,var(--ide-color-success)_25%,transparent)] bg-[color-mix(in_srgb,var(--ide-color-success)_10%,transparent)] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-ide-success">
+                      <span className="h-1.5 w-1.5 rounded-full bg-ide-success" />
+                      Ready
+                    </span>
+                  </div>
+                  <p className="mt-1 max-w-xl text-xs leading-5 text-ide-muted lg:mt-1.5 lg:text-sm lg:leading-6">
+                    Open a local project or start with a new file.
+                  </p>
+                </div>
+              </div>
+              <div className="flex w-fit items-center gap-2 rounded-xl border border-ide-border bg-gradient-to-br from-[color-mix(in_srgb,var(--ide-color-text-strong)_6%,transparent)] to-[color-mix(in_srgb,var(--ide-color-text-strong)_2%,transparent)] px-3 py-2 text-[11px] text-ide-text-secondary shadow-[0_6px_18px_color-mix(in_srgb,var(--ide-color-shadow-color)_45%,transparent),inset_0_1px_0_var(--ide-color-border-subtle)]">
+                <Folder className="h-4 w-4 text-ide-secondary" />
+                <span>Private to this workspace</span>
+              </div>
+            </header>
+
+            <div className="editor-welcome-grid grid grid-cols-1 gap-3 lg:grid-cols-2 lg:gap-10">
+              <section
+                className="editor-welcome-start space-y-2 lg:space-y-4"
+                aria-labelledby="editor-start-title"
+              >
+                <div className="flex items-end justify-between gap-3">
+                  <div>
+                    <h2
+                      id="editor-start-title"
+                      className="text-sm font-semibold text-ide-text-strong"
+                    >
+                      Start a project
+                    </h2>
+                    <p className="mt-1 text-xs text-ide-muted">
+                      Choose how you’d like to begin.
+                    </p>
+                  </div>
+                  <span className="pb-0.5 text-[10px] font-medium uppercase tracking-[0.16em] text-ide-muted">
+                    From your device
+                  </span>
+                </div>
+
+                <div className="editor-welcome-actions-stack space-y-1.5 lg:space-y-2.5">
+                  <button
+                    onClick={() => void openNativeFolder()}
+                    title={`Open a folder · ${shortcutHint("open-folder")}`}
+                    className="editor-welcome-action group flex min-h-[58px] w-full items-center gap-3 rounded-2xl border border-[color-mix(in_srgb,var(--ide-color-accent)_25%,transparent)] bg-gradient-to-r from-[color-mix(in_srgb,var(--ide-color-accent)_8%,transparent)] to-ide-welcome-action-bg px-3 py-2 text-left text-ide-text-strong shadow-[0_10px_28px_color-mix(in_srgb,var(--ide-color-accent)_8%,transparent),inset_0_1px_0_color-mix(in_srgb,var(--ide-color-text-strong)_4%,transparent)] transition duration-200 hover:-translate-y-0.5 hover:border-[color-mix(in_srgb,var(--ide-color-accent)_55%,transparent)] hover:from-[color-mix(in_srgb,var(--ide-color-accent)_13%,transparent)] hover:shadow-[0_16px_36px_color-mix(in_srgb,var(--ide-color-accent)_12%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ide-focus-ring/70 lg:min-h-[74px] lg:gap-3.5 lg:px-4 lg:py-3"
+                  >
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[color-mix(in_srgb,var(--ide-color-accent)_20%,transparent)] bg-[color-mix(in_srgb,var(--ide-color-accent)_10%,transparent)] shadow-[inset_0_1px_0_color-mix(in_srgb,var(--ide-color-text-strong)_8%,transparent)]">
+                      <FolderOpen className="h-5 w-5 text-ide-accent" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block font-semibold text-ide-text-strong transition-colors group-hover:text-ide-accent">
+                        Open a folder
+                      </span>
+                      <span className="mt-1 block text-xs text-ide-muted">
+                        Best for projects · save edits in place
+                      </span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-ide-muted transition group-hover:translate-x-0.5 group-hover:text-ide-accent" />
+                  </button>
+
+                  <button
+                    onClick={() => void openNativeFile()}
+                    className="editor-welcome-action group flex min-h-[56px] w-full items-center gap-3 rounded-2xl border border-ide-border-subtle bg-gradient-to-br from-ide-welcome-secondary-bg-start to-ide-welcome-secondary-bg-end px-3 py-2 text-left text-ide-text-strong shadow-[0_8px_22px_color-mix(in_srgb,var(--ide-color-shadow-color)_45%,transparent),inset_0_1px_0_color-mix(in_srgb,var(--ide-color-text-strong)_3.5%,transparent)] transition duration-200 hover:-translate-y-0.5 hover:border-[color-mix(in_srgb,var(--ide-color-secondary)_45%,transparent)] hover:shadow-[0_14px_30px_color-mix(in_srgb,var(--ide-color-secondary)_12%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ide-secondary/70 lg:min-h-[68px] lg:gap-3.5 lg:px-4 lg:py-3"
+                  >
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[color-mix(in_srgb,var(--ide-color-secondary)_20%,transparent)] bg-[color-mix(in_srgb,var(--ide-color-secondary)_10%,transparent)] shadow-[inset_0_1px_0_color-mix(in_srgb,var(--ide-color-text-strong)_6%,transparent)]">
+                      <File className="h-5 w-5 text-ide-secondary" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block font-semibold">
+                        Open a single file
+                      </span>
+                      <span className="mt-1 block text-xs text-ide-muted">
+                        Quick edit · open one file
+                      </span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-ide-muted transition group-hover:translate-x-0.5 group-hover:text-ide-secondary" />
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-1.5 pt-0 lg:gap-2.5 lg:pt-1">
+                    <button
+                      onClick={() => setIsCreatingFile(true)}
+                      className="editor-welcome-quick-action group flex min-h-[56px] items-center gap-2.5 rounded-xl border border-ide-border-subtle bg-gradient-to-br from-ide-tab-inactive to-ide-panel px-2.5 py-2 text-left shadow-[0_6px_18px_color-mix(in_srgb,var(--ide-color-shadow-color)_40%,transparent),inset_0_1px_0_color-mix(in_srgb,var(--ide-color-text-strong)_3.5%,transparent)] transition duration-200 hover:-translate-y-0.5 hover:border-[color-mix(in_srgb,var(--ide-color-tertiary)_40%,transparent)] hover:shadow-[0_12px_24px_color-mix(in_srgb,var(--ide-color-tertiary)_8%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ide-tertiary/60 lg:min-h-[66px] lg:gap-3 lg:px-3 lg:py-2.5"
+                    >
+                      <FilePlus className="h-4 w-4 shrink-0 text-ide-warm-accent" />
+                      <span>
+                        <span className="block text-xs font-semibold text-ide-text-strong">
+                          New file
+                        </span>
+                        <span className="mt-1 block text-[10px] text-ide-muted">
+                          Create a blank file
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      onClick={() => setIsCreatingFolder(true)}
+                      className="editor-welcome-quick-action group flex min-h-[56px] items-center gap-2.5 rounded-xl border border-ide-border-subtle bg-gradient-to-br from-ide-tab-inactive to-ide-panel px-2.5 py-2 text-left shadow-[0_6px_18px_color-mix(in_srgb,var(--ide-color-shadow-color)_40%,transparent),inset_0_1px_0_color-mix(in_srgb,var(--ide-color-text-strong)_3.5%,transparent)] transition duration-200 hover:-translate-y-0.5 hover:border-[color-mix(in_srgb,var(--ide-color-tertiary)_40%,transparent)] hover:shadow-[0_12px_24px_color-mix(in_srgb,var(--ide-color-tertiary)_8%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ide-tertiary/60 lg:min-h-[66px] lg:gap-3 lg:px-3 lg:py-2.5"
+                    >
+                      <FolderPlus className="h-4 w-4 shrink-0 text-ide-warm-accent" />
+                      <span>
+                        <span className="block text-xs font-semibold text-ide-text-strong">
+                          New folder
+                        </span>
+                        <span className="mt-1 block text-[10px] text-ide-muted">
+                          Organize your files
+                        </span>
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <section
+                className="editor-welcome-workspaces space-y-2 lg:space-y-4"
+                aria-labelledby="editor-workspaces-title"
+              >
+                <div className="flex items-end justify-between gap-3">
+                  <div>
+                    <h2
+                      id="editor-workspaces-title"
+                      className="text-sm font-semibold text-ide-text-strong"
+                    >
+                      Your workspaces
+                    </h2>
+                    <p className="mt-1 text-xs text-ide-muted">
+                      Continue where you left off.
+                    </p>
+                  </div>
+                  <span className="rounded-full border border-ide-border bg-ide-surface px-2.5 py-1 text-[10px] font-mono text-ide-muted">
+                    {workspaces.length}
+                  </span>
+                </div>
+                <div className="space-y-2.5 text-xs">
+                  {workspaces.length === 0 ? (
+                    <div className="editor-welcome-empty flex min-h-[116px] flex-col items-center justify-center rounded-2xl border border-dashed border-ide-border bg-gradient-to-br from-ide-hover to-transparent px-4 py-3 text-center shadow-[inset_0_1px_0_var(--ide-color-border)] lg:min-h-[220px] lg:px-6 lg:py-8">
+                      <span className="editor-welcome-empty-icon flex h-9 w-9 items-center justify-center rounded-xl border border-ide-secondary/25 bg-ide-secondary/10 shadow-[0_8px_24px_color-mix(in_srgb,var(--ide-color-secondary)_16%,transparent),inset_0_1px_0_var(--ide-color-border)] lg:h-12 lg:w-12 lg:rounded-2xl">
+                        <FolderTree className="h-4 w-4 text-ide-secondary lg:h-5 lg:w-5" />
+                      </span>
+                      <h3 className="mt-2.5 text-sm font-semibold text-ide-text-strong lg:mt-4">
+                        No workspaces yet
+                      </h3>
+                      <p className="mt-1 max-w-xs text-[11px] leading-4 text-ide-muted lg:mt-1.5 lg:text-xs lg:leading-5">
+                        Browse workspaces to launch a cloud environment, or open
+                        a local project above.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setPage("workspaces")}
+                        className="mt-2.5 inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold text-ide-accent-fg shadow-[0_8px_22px_color-mix(in_srgb,var(--ide-color-secondary)_22%,transparent),inset_0_1px_0_var(--ide-color-border)] transition duration-200 hover:-translate-y-0.5 hover:brightness-110 hover:shadow-[0_12px_30px_color-mix(in_srgb,var(--ide-color-secondary)_32%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ide-focus-ring lg:mt-5 lg:py-2.5"
+                        style={{ backgroundColor: theme.secondary }}
+                      >
+                        Browse workspaces
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    workspaces.map((workspace) => (
+                      <button
+                        key={workspace.id}
+                        type="button"
+                        onClick={() => {
+                          void loadEditorProject().then(() =>
+                            setLoadedProjectName(workspace.name),
+                          );
+                        }}
+                        className="w-full flex items-center gap-3 rounded-xl border border-ide-border bg-ide-surface p-3.5 text-left text-ide-text-strong transition hover:border-[color-mix(in_srgb,var(--ide-color-accent)_40%,transparent)] hover:bg-ide-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ide-focus-ring/60"
+                      >
+                        <Sparkles className="h-4 w-4 shrink-0 text-ide-accent" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-semibold">
+                            {workspace.name}
+                          </span>
+                          <span className="mt-1 block truncate font-mono text-[10px] text-ide-muted">
+                            {workspace.repo} / {workspace.branch} ·{" "}
+                            {workspace.status}
+                          </span>
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </section>
+            </div>
+
+            {/* New File Modal */}
+            {isCreatingFile && (
+              <form
+                onSubmit={handleCreateNewFile}
+                className="rounded-2xl border border-ide-border-strong bg-ide-surface p-4 shadow-lg space-y-3"
+              >
+                <div className="text-xs font-bold text-ide-text-strong font-mono">
+                  Enter File Name
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    autoFocus
+                    placeholder="e.g. app.ts, main.py, server.js"
+                    value={newFileNameInput}
+                    aria-invalid={Boolean(newFileNameError)}
+                    onChange={(e) => {
+                      setNewFileNameInput(e.target.value);
+                      setNewFileNameError("");
+                    }}
+                    className="flex-1 px-3 py-2 bg-ide-input-bg border border-ide-input-border rounded-xl text-xs font-mono text-ide-text-strong focus:outline-none focus:border-ide-focus-ring"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl text-xs font-semibold text-ide-accent-fg"
+                    style={{ backgroundColor: theme.primary }}
+                  >
+                    Create & Open
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsCreatingFile(false)}
+                    className="px-3 py-2 rounded-xl bg-ide-elevated text-xs text-ide-text-strong"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                {newFileNameError && (
+                  <p role="alert" className="text-xs text-ide-danger">
+                    {newFileNameError}
+                  </p>
+                )}
+              </form>
+            )}
+            {isCreatingFolder && (
+              <form
+                onSubmit={handleCreateNewFolder}
+                className="rounded-2xl border border-ide-border-strong bg-ide-surface p-4 shadow-lg space-y-3"
+              >
+                <div className="text-xs font-bold text-ide-text-strong font-mono">
+                  Create Workspace Folder
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    autoFocus
+                    placeholder="e.g. src, components, tests"
+                    value={newFolderNameInput}
+                    aria-invalid={Boolean(newFolderNameError)}
+                    onChange={(event) => {
+                      setNewFolderNameInput(event.target.value);
+                      setNewFolderNameError("");
+                    }}
+                    className="flex-1 px-3 py-2 bg-ide-input-bg border border-ide-input-border rounded-xl text-xs font-mono text-ide-text-strong focus:outline-none focus:border-ide-focus-ring"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl text-xs font-semibold text-ide-accent-fg"
+                    style={{ backgroundColor: theme.primary }}
+                  >
+                    Create Folder
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsCreatingFolder(false)}
+                    className="px-3 py-2 rounded-xl bg-ide-elevated text-xs text-ide-text-strong"
+                  >
+                    Cancel
+                  </button>
+                </div>
+                {newFolderNameError && (
+                  <p role="alert" className="text-[10px] text-ide-danger">
+                    {newFolderNameError}
+                  </p>
+                )}
+              </form>
+            )}
+          </div>
+        </div>
+        <TerminalPanel
+          isOpen={isTerminalOpen}
+          onClose={() => setIsTerminalOpen(false)}
+          onFocusChange={setIsTerminalFocused}
+          terminalTheme={theme.terminal}
+          projectName={terminalWorkingFolder || loadedProjectName}
+        />
+      </div>
+    );
+  }
+
+  // 2. Full Main Editor Workbench (Matches Screenshot 1 Pixel-Perfect with 100% Dynamic Files & Content)
+  return (
+    <div
+      className={`editor-workbench-root flex h-full min-h-0 flex-col bg-ide-workbench-bg text-ide-text overflow-hidden font-sans select-none ${isZenMode ? "editor-workbench-zen" : ""} ${editorSettings.density === "compact" ? "editor-density-compact" : ""}`}
+      style={
+        {
+          "--ide-explorer-width": `${explorerWidth}px`,
+          "--ide-editor-font-size": `${editorSettings.fontSize}px`,
+          "--ide-editor-line-height": `${editorSettings.lineHeight}px`,
+          "--ide-editor-tab-size": editorSettings.tabSize,
+          "--ide-editor-font-family":
+            editorSettings.fontFamily === "JetBrains Mono"
+              ? "'JetBrains Mono', monospace"
+              : editorSettings.fontFamily,
+        } as React.CSSProperties
+      }
+    >
+      {/* Hidden Native File & Folder Inputs for top toolbar */}
+      <input
+        type="file"
+        ref={fileInputRef}
+        onChange={handleNativeFileSelect}
+        className="hidden"
+      />
+      <input
+        type="file"
+        // @ts-expect-error webkitdirectory
+        webkitdirectory=""
+        directory=""
+        multiple
+        ref={folderInputRef}
+        onChange={handleNativeFolderSelect}
+        className="hidden"
+      />
+
+      {/* Project navigation and editor actions */}
+      <header className="editor-workbench-header z-20 shrink-0 border-b border-ide-elevated bg-gradient-to-b from-ide-tab-inactive to-ide-panel font-sans text-xs">
+        <div className="flex min-h-11 items-center justify-between gap-3 border-b border-ide-border-subtle px-3 sm:px-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              onClick={() => setIsFileTreeOpen((prev) => !prev)}
+              title={`Toggle File Explorer · ${shortcutHint("toggle-explorer")}`}
+              aria-label="Toggle File Explorer"
+              className="rounded-lg p-1.5 text-ide-muted transition hover:bg-ide-hover hover:text-ide-text-strong"
+            >
+              {isFileTreeOpen ? (
+                <PanelLeftClose className="h-4 w-4" />
+              ) : (
+                <PanelLeftOpen className="h-4 w-4 text-ide-accent" />
+              )}
+            </button>
+            <div className="flex min-w-0 items-center gap-2 text-ide-muted">
+              <button
+                type="button"
+                className="max-w-[35vw] truncate font-semibold text-ide-text-secondary"
+                title="Navigate to workspace root"
+                onClick={() => {
+                  setSelectedFolder("");
+                  setIsFileTreeOpen(true);
+                }}
+              >
+                {editorProjectId.startsWith("local")
+                  ? "Local workspace"
+                  : loadedProjectName || "Local workspace"}
+              </button>
+              <span className="text-ide-subtle">/</span>
+              <div className="relative min-w-0">
+                <button
+                  type="button"
+                  className="max-w-[35vw] truncate font-semibold text-ide-text-strong"
+                  aria-label="Browse file location"
+                  aria-expanded={isBreadcrumbMenuOpen}
+                  title={activeFile?.path || "No file open"}
+                  onClick={() => setIsBreadcrumbMenuOpen((open) => !open)}
+                >
+                  {activeFile?.path || "No file open"}
+                </button>
+                {isBreadcrumbMenuOpen && (
+                  <div className="editor-breadcrumb-menu" role="menu" aria-label="Workspace folders">
+                    {["", ...treeFolders].map((folder) => (
+                      <button
+                        type="button"
+                        key={folder || "workspace-root"}
+                        role="menuitem"
+                        onClick={() => {
+                          setSelectedFolder(folder);
+                          setIsFileTreeOpen(true);
+                          setIsBreadcrumbMenuOpen(false);
+                        }}
+                      >
+                        {folder || "Workspace root"}
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>
-              {isRevisionPanelOpen && activeFile?.origin === FileOrigin.API ? (
-                <RevisionHistoryPanel
-                  file={activeFile}
-                  currentContent={activeContent}
-                  onClose={() => setIsRevisionPanelOpen(false)}
-                  onRestore={restoreRevision}
+              {(activeFile?.isDirty ||
+                (activeFile && draftFileIds.has(activeFile.id))) && (
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-ide-success"
+                  title="Unsaved changes"
                 />
-              ) : isAiDrawerOpen ? (
-                <AiPanel
-                  messages={messages}
-                  input={aiInput}
-                  setInput={setInput}
-                  onSubmit={sendAi}
-                  onClose={() => setIsAiDrawerOpen(false)}
-                  onCopy={copyMessage}
-                  copiedId={copiedId}
-                  onApply={(message) =>
-                    void applyDiffToActiveFile(extractCode(message.text))
-                  }
-                  activeFile={activeFile}
-                  activeContent={activeContent}
-                  cursor={cursor}
-                  selection={selection}
-                  isStreaming={isStreaming}
-                  usage={usage}
-                  usageExhausted={usageExhausted}
-                  onClearHistory={clearAiHistory}
-                  historyCount={historyCount}
-                  conversation={conversation}
-                  previousConversations={previousConversations}
-                  onLoadConversation={(selected) =>
-                    void loadConversation(selected)
-                  }
-                  onExportConversation={() => void exportConversation()}
-                />
-              ) : null}
-            </div>
-            {isOutputOpen && (
-              <OutputPanel
-                outputTab={outputTab}
-                setOutputTab={handleOutputTabChange}
-                runOutput={runOutput}
-                runExitCode={runExitCode}
-                isRunning={isRunning}
-                elapsedMs={elapsedMs}
-                onRun={() => void handleRun()}
-                onClear={() => {
-                  setRunOutput("Ready. Run the active file to see output.");
-                  setRunExitCode(null);
-                }}
-                history={executionHistory}
-                historyLoading={executionHistoryLoading}
-                fileName={activeFile?.name || ""}
-                onSelectExecution={(execution) =>
-                  void selectHistoricalExecution(execution)
-                }
-              />
-            )}
-          </div>
-        </main>
-      </div>
-      <div className="flex h-7 shrink-0 items-center justify-between bg-[#4C1D95] px-3 text-[10px] text-white">
-        <div className="flex items-center gap-4">
-          <span className="flex items-center gap-1">
-            <GitBranch className="h-3 w-3" />
-            main
-          </span>
-          <span className="flex items-center gap-1 text-red-300">
-            <CircleX className="h-3 w-3" />0
-          </span>
-          <span className="flex items-center gap-1 text-amber-200">
-            <CircleAlert className="h-3 w-3" />0
-          </span>
-        </div>
-        <div className="flex items-center gap-4">
-          <span>
-            {saveState === "saving"
-              ? "Saving..."
-              : saveState === "saved"
-                ? "Saved ✓"
-                : saveState === "error"
-                  ? "Save failed"
-                  : ""}
-          </span>
-          {conflictedFileIds.length > 0 && (
-            <button
-              onClick={() => {
-                const fileId =
-                  activeFile && conflictedFileIds.includes(activeFile.id)
-                    ? activeFile.id
-                    : conflictedFileIds[0];
-                const file = openFiles.find(
-                  (candidate) => candidate.id === fileId,
-                );
-                if (file)
-                  setConflict(
-                    (current) =>
-                      current || {
-                        fileId: file.id,
-                        mine: fileContents[file.id] || file.content,
-                        details: {},
-                      },
-                  );
-              }}
-              className="flex items-center gap-1 text-amber-200"
-            >
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-300" />
-              Conflict — changes paused
-            </button>
-          )}
-          {activeFile?.origin === FileOrigin.LOCAL && (
-            <span className="flex items-center gap-1 text-amber-200">
-              <span className="h-1.5 w-1.5 rounded-full bg-amber-300" />
-              local file
-            </span>
-          )}
-          {activeFile?.origin === FileOrigin.NEW && (
-            <span className="flex items-center gap-1 text-purple-200">
-              <span className="h-1.5 w-1.5 rounded-full bg-purple-300" />
-              not saved to project
-            </span>
-          )}
-          <span
-            title={`Current file language: ${activeFile ? languageLabel(monacoLanguageForFile(activeFile)) : "Plain Text"}`}
-          >
-            {activeFile ? monacoLanguageForFile(activeFile) : "Plain Text"}
-          </span>
-          <span>UTF-8</span>
-          <span>
-            Ln {cursor.lineNumber}, Col {cursor.column}
-          </span>
-          <span>Spaces: 2</span>
-          <button
-            title="Team contributions"
-            aria-label="Team contributions"
-            onClick={() => {
-              setIsAiDrawerOpen(false);
-              setIsRevisionPanelOpen(false);
-              setIsContributorPanelOpen((open) => !open);
-            }}
-            className="text-cyan-300"
-          >
-            👥 {contributorCount} contributors
-          </button>
-          <button
-            title="File revision history"
-            aria-label="File revision history"
-            disabled={!activeFile || activeFile.origin !== FileOrigin.API}
-            onClick={() => {
-              setIsContributorPanelOpen(false);
-              setIsAiDrawerOpen(false);
-              setIsRevisionPanelOpen((open) => !open);
-            }}
-            className={`disabled:cursor-not-allowed ${activeFile?.origin === FileOrigin.API ? "text-cyan-300" : "text-slate-600"}`}
-          >
-            <History className="h-4 w-4" />
-          </button>
-          <button
-            title="Toggle AI assistant"
-            onClick={() => {
-              setIsContributorPanelOpen(false);
-              setIsRevisionPanelOpen(false);
-              setIsAiDrawerOpen((open) => !open);
-            }}
-            className="text-cyan-300"
-          >
-            <Zap className="mr-1 inline h-3 w-3" />
-            Devpulse AI
-          </button>
-          <button
-            title="Toggle terminal panel"
-            onClick={() => setIsOutputOpen((open) => !open)}
-          >
-            <Terminal className="mr-1 inline h-3 w-3" />
-            Terminal
-          </button>
-        </div>
-      </div>
-      {isContributorPanelOpen && (
-        <div className="fixed bottom-7 right-0 top-10 z-40 flex">
-          <ContributorGraph
-            projectId={editorProjectId}
-            files={treeFiles}
-            onClose={() => setIsContributorPanelOpen(false)}
-            onCountChange={setContributorCount}
-          />
-        </div>
-      )}
-      {contextMenu && (
-        <div
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={(event) => event.stopPropagation()}
-          className="fixed z-50 w-44 border border-[#332b50] bg-[#161624] py-1 text-[11px] shadow-2xl"
-        >
-          <button
-            onClick={() => void handleContextAction("new", contextMenu.file)}
-            className="flex w-full gap-2 px-3 py-2 text-left"
-          >
-            <FilePlus className="h-3.5 w-3.5" />
-            New File
-          </button>
-          <button
-            onClick={() => void handleContextAction("rename", contextMenu.file)}
-            className="flex w-full gap-2 px-3 py-2 text-left"
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-            Rename
-          </button>
-          <button
-            onClick={() => void handleContextAction("copy", contextMenu.file)}
-            className="flex w-full gap-2 px-3 py-2 text-left"
-          >
-            <Copy className="h-3.5 w-3.5" />
-            Copy Path
-          </button>
-          <button
-            onClick={() => void handleContextAction("delete", contextMenu.file)}
-            className="flex w-full gap-2 px-3 py-2 text-left text-red-300"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Delete
-          </button>
-        </div>
-      )}
-      {isFileSearchOpen && (
-        <div
-          className="fixed inset-0 z-40 bg-black/60 p-20"
-          onClick={() => setIsFileSearchOpen(false)}
-        >
-          <div
-            className="mx-auto max-w-lg border border-[#44346d] bg-[#161624]"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="flex items-center gap-2 border-b border-[#332b50] px-3 py-3">
-              <Search className="h-4 w-4 text-purple-300" />
-              <input
-                autoFocus
-                value={fileSearch}
-                onChange={(event) => setFileSearch(event.target.value)}
-                placeholder="Search files..."
-                className="flex-1 bg-transparent text-sm text-white outline-none"
-              />
-            </div>
-            <div className="max-h-72 overflow-y-auto p-1">
-              {filteredFiles.length === 0 ? (
-                <div className="px-3 py-4 text-center text-xs text-slate-500">
-                  No files or folders match your search.
-                  <span className="sr-only">No matches found.</span>
-                </div>
-              ) : (
-                filteredFiles.map((file) => (
-                  <button
-                    key={file.id}
-                    onClick={() => {
-                      openFileInEditor(file);
-                      setIsFileSearchOpen(false);
-                      setFileSearch("");
-                    }}
-                    className="flex w-full gap-2 px-3 py-2 text-left"
-                  >
-                    <FileTypeIcon file={file} />
-                    <span className="text-white">{file.name}</span>
-                    <span className="ml-auto text-[10px] text-slate-500">
-                      {file.path}
-                    </span>
-                  </button>
-                ))
+              )}
+              {huddle.controlGrant?.permission === "edit" && (
+                <span className="shrink-0 rounded-full border border-ide-info/30 bg-ide-info/10 px-2 py-0.5 text-[9px] font-medium text-ide-info">
+                  {huddle.controlGrant.participantName} is editing
+                </span>
               )}
             </div>
           </div>
+          <span className="hidden items-center gap-1.5 text-[10px] uppercase tracking-[0.14em] text-ide-muted xl:flex">
+            <span className="h-1.5 w-1.5 rounded-full bg-ide-success shadow-[0_0_9px_color-mix(in_srgb,var(--ide-color-success)_60%,transparent)]" />
+            Workspace
+          </span>
         </div>
-      )}
-      {isCreatingFile && (
-        <div className="fixed inset-0 z-40 flex items-start justify-center bg-black/60 p-24">
-          <form
-            onSubmit={createFile}
-            className="w-full max-w-md border border-[#44346d] bg-[#161624] p-4"
-          >
-            <div className="mb-3 text-sm font-bold text-white">Create file</div>
-            <input
-              autoFocus
-              value={newFileName}
-              onChange={(event) => setNewFileName(event.target.value)}
-              placeholder="src/index.ts"
-              className="mb-3 w-full border border-[#332b50] bg-[#0d0d16] px-3 py-2 text-xs text-white"
-            />
-            <div className="flex justify-end gap-2">
+        <div className="editor-toolbar-row relative flex min-h-10 items-center justify-between gap-2 px-3 sm:px-4">
+          {searchMode === "quick-open" ? (
+            <div className="flex w-full items-center gap-2 rounded-lg border border-[color-mix(in_srgb,var(--ide-color-secondary)_35%,transparent)] bg-ide-input-bg px-2.5 py-1.5 shadow-[0_0_20px_color-mix(in_srgb,var(--ide-color-secondary)_8%,transparent)]">
+              <Command className="h-3.5 w-3.5 shrink-0 text-ide-accent" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(event) => {
+                  setSearchQuery(event.target.value);
+                  setQuickOpenSelection(0);
+                }}
+                onKeyDown={handleSearchInputKeyDown}
+                placeholder="Search files and folders by name..."
+                aria-label="Quick open files and folders"
+                autoComplete="off"
+                spellCheck={false}
+                className="min-w-0 flex-1 bg-transparent text-xs text-ide-text-strong outline-none placeholder:text-ide-muted"
+              />
+              <span className="hidden text-[9px] text-ide-muted sm:inline">
+                ↑ ↓ select · Enter open
+              </span>
               <button
                 type="button"
-                onClick={() => setIsCreatingFile(false)}
-                className="px-3 py-2 text-xs text-slate-400"
+                onClick={() => setSearchMode(null)}
+                title="Close (Esc)"
+                aria-label="Close Quick Open"
+                className="rounded p-1 text-ide-muted transition hover:bg-ide-hover hover:text-ide-text-strong"
               >
-                Cancel
+                <X className="h-3.5 w-3.5" />
               </button>
-              <button className="bg-[#7C3AED] px-3 py-2 text-xs font-bold text-white">
-                Create
-              </button>
+
+              <div className="absolute left-3 right-3 top-full z-50 mt-2 max-h-[min(56vh,460px)] overflow-y-auto rounded-xl border border-ide-border bg-ide-dropdown-bg p-1.5 shadow-[0_22px_65px_var(--ide-color-shadow-strong),0_0_30px_color-mix(in_srgb,var(--ide-color-secondary)_10%,transparent)] backdrop-blur-xl">
+                {quickOpenItems.length === 0 ? (
+                  <p className="px-3 py-5 text-center text-[11px] text-ide-muted">
+                    {searchQuery.trim()
+                      ? "No files or folders match your search."
+                      : "This workspace has no files or folders yet."}
+                  </p>
+                ) : (
+                  quickOpenItems.slice(0, 100).map((item, index) => (
+                    <button
+                      key={`${item.kind}-${item.path}`}
+                      type="button"
+                      onMouseEnter={() => setQuickOpenSelection(index)}
+                      onClick={() => openQuickOpenItem(item)}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition ${
+                        index === quickOpenSelection
+                          ? "bg-ide-active text-ide-text-strong"
+                          : "text-ide-text-secondary hover:bg-ide-hover"
+                      }`}
+                    >
+                      {item.kind === "file" ? (
+                        <FileCode className="h-3.5 w-3.5 shrink-0 text-ide-secondary" />
+                      ) : (
+                        <Folder className="h-3.5 w-3.5 shrink-0 text-ide-tertiary" />
+                      )}
+                      <span className="truncate font-mono text-[10px]">
+                        {item.path}
+                      </span>
+                      <span className="ml-auto shrink-0 text-[9px] uppercase tracking-wide text-ide-muted">
+                        {item.kind}
+                      </span>
+                    </button>
+                  ))
+                )}
+                {quickOpenItems.length > 100 && (
+                  <p className="px-3 py-2 text-center text-[9px] text-ide-muted">
+                    Showing first 100 results — refine your search.
+                  </p>
+                )}
+              </div>
             </div>
-          </form>
-        </div>
-      )}
-      {saveDialogFileId && (
-        <LocalSaveDialog
-          onSave={() => void promoteFile(saveDialogFileId)}
-          onKeep={() => setSaveDialogFileId(null)}
-          onCancel={() => setSaveDialogFileId(null)}
-        />
-      )}
-      {newFilePromptId && (
-        <div className="fixed inset-x-0 top-16 z-40">
-          <NewFilePrompt
-            name={savePromptName}
-            folder={savePromptFolder}
-            setName={setSavePromptName}
-            setFolder={setSavePromptFolder}
-            onSave={() => void saveNewFile()}
-            onCancel={() => setNewFilePromptId(null)}
-          />
-        </div>
-      )}
-      {!treeFiles.length && !unreadableFiles.length && (
-        <div className="fixed bottom-7 left-[208px] right-0 top-[6.5rem] z-30 bg-[#0A0A0F]">
-          <EmptyProjectState
-            onNewFile={() => setIsCreatingFile(true)}
-            onUpload={() => fileInputRef.current?.click()}
-            onOpenFolder={() => folderInputRef.current?.click()}
-          />
-        </div>
-      )}
-      {treeFiles.length > 0 && openFiles.length === 0 && (
-        <div className="fixed bottom-7 left-[208px] right-0 top-[6.5rem] z-30 bg-[#0A0A0F]">
-          <NoActiveFileState
-            recentFiles={recentFiles}
-            onOpen={openFileInEditor}
-            onNewFile={() => setIsCreatingFile(true)}
-            onSearch={() => setIsFileSearchOpen(true)}
-            onOpenFile={() => fileInputRef.current?.click()}
-            onAskAi={() => setIsAiDrawerOpen(true)}
-          />
-        </div>
-      )}
-      {isLargeFile &&
-        !largeFileOverrides[activeFile?.id || ""] &&
-        activeFile && (
-          <div className="fixed left-[208px] right-0 top-[6.5rem] z-40">
-            <LargeFileWarning
-              fileName={activeFile.name}
-              sizeBytes={
-                activeFile.sizeBytes ??
-                new TextEncoder().encode(activeContent).length
-              }
-              onOpen={() => {
-                updateOpenFileMetadata(activeFile.id, {
-                  isLargeFile: true,
-                  openedAnyway: true,
-                  language: "plaintext",
-                  origin: FileOrigin.READONLY,
-                });
-                setLargeFileOverrides((previous) => ({
-                  ...previous,
-                  [activeFile.id]: true,
-                }));
-              }}
-              onClose={() => closeEditorFile(activeFile.id)}
-            />
-          </div>
-        )}
-      {truncatedApply && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="truncated-ai-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6"
-        >
-          <div className="w-full max-w-md border border-amber-400/40 bg-[#161624] p-5 shadow-2xl">
-            <h2
-              id="truncated-ai-title"
-              className="text-sm font-bold text-amber-200"
-            >
-              AI Response May Be Incomplete
-            </h2>
-            <p className="mt-3 text-xs leading-5 text-slate-300">
-              The AI code appears to be cut off (unmatched braces detected).
-            </p>
-            <div className="mt-5 flex justify-end gap-2 text-xs">
-              <button
-                onClick={() => setTruncatedApply(null)}
-                className="px-3 py-2 text-slate-400"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={() => void applyAiCode(truncatedApply.code, true)}
-                className="bg-amber-500/20 px-3 py-2 text-amber-100"
-              >
-                Apply Anyway
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {aiApplyNotice && (
-        <div
-          role="alert"
-          className="fixed bottom-10 right-4 z-50 border border-cyan-300/40 bg-[#161624] px-4 py-2 text-xs text-cyan-100 shadow-lg"
-        >
-          {aiApplyNotice}
-        </div>
-      )}
-      {sessionNotice && (
-        <div
-          role="status"
-          className="fixed bottom-10 right-4 z-50 border border-cyan-300/40 bg-[#161624] px-4 py-2 text-xs text-cyan-100 shadow-lg"
-        >
-          {sessionNotice}
-        </div>
-      )}
-      {saveState === "error" && (
-        <button
-          onClick={() => void saveActiveFile()}
-          className="fixed bottom-7 right-4 z-50 border border-red-300/40 bg-[#4C1D95] px-3 py-1 text-[10px] text-white"
-        >
-          Retry save
-        </button>
-      )}
-      {unreadableFiles.length > 0 && !unreadableBannerDismissed && (
-        <div className="fixed left-[208px] right-0 top-10 z-40 border-b border-cyan-400/30 bg-[#11111a] px-4 py-2 text-xs text-slate-300">
-          <div className="flex items-center gap-3">
-            <span>
-              ⓘ {unreadableFiles.length} files skipped (binary or too large)
-            </span>
-            <span className="text-[10px] text-slate-500">
-              Images, binaries, and archives cannot be opened in the editor.
-            </span>
-            <button
-              onClick={() => setUnreadableExpanded((expanded) => !expanded)}
-              className="ml-auto text-cyan-300"
-            >
-              See list {unreadableExpanded ? "▲" : "▼"}
-            </button>
-            <button
-              aria-label="Dismiss skipped files banner"
-              onClick={() => setUnreadableBannerDismissed(true)}
-              className="text-slate-500"
-            >
-              ×
-            </button>
-          </div>
-          {unreadableExpanded && (
-            <div className="mt-2 space-y-1 border-t border-[#28243c] pt-2">
-              {unreadableFiles.map((file) => (
-                <div
-                  key={file.path}
-                  className="flex justify-between text-[10px] text-slate-400"
+          ) : (
+            <>
+              <div className="editor-toolbar-group flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void openNativeFolder()}
+                  title={`Open Folder · ${shortcutHint("open-folder")}`}
+                  className="editor-toolbar-button editor-toolbar-folder inline-flex items-center gap-1.5 rounded-lg border border-ide-border-subtle bg-ide-input-bg px-2.5 py-1.5 text-[10px] text-ide-text-secondary transition hover:border-[color-mix(in_srgb,var(--ide-color-accent)_25%,transparent)] hover:bg-ide-accent-soft hover:text-ide-text-strong sm:text-[11px]"
                 >
-                  <span>{file.path}</span>
-                  <span>
-                    {file.reason} • {formatFileSize(file.sizeBytes || 0)}
-                  </span>
-                </div>
-              ))}
-            </div>
+                  <FolderOpen className="h-3.5 w-3.5 text-ide-accent" />
+                  <span>Open Folder</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void openNativeFile()}
+                  title="Open File"
+                  aria-label="Open File"
+                  className="editor-toolbar-button editor-icon-button rounded-lg border border-ide-border-subtle bg-ide-input-bg p-1.5 text-ide-text-tertiary transition hover:border-ide-border hover:bg-ide-hover hover:text-ide-text-strong"
+                >
+                  <File className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setSearchMode("workspace");
+                  }}
+                  title={`Search in Files · ${shortcutHint("search-files")}`}
+                  aria-label="Search in Files"
+                  className="editor-toolbar-button editor-icon-button rounded-lg border border-ide-border-subtle bg-ide-input-bg p-1.5 text-ide-text-tertiary transition hover:border-ide-secondary/30 hover:bg-ide-secondary/[0.07] hover:text-ide-text-strong"
+                >
+                  <SearchCode className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="editor-toolbar-group flex items-center gap-1.5 sm:gap-2">
+                {dirtyFiles.length > 0 && (
+                  <button
+                    onClick={() => setIsChangesOpen(true)}
+                    className="editor-toolbar-button hidden items-center gap-1 rounded-lg border border-ide-accent/20 bg-ide-accent/[0.06] px-2.5 py-1.5 text-[10px] text-ide-accent transition hover:bg-ide-accent/10 sm:flex"
+                  >
+                    Show Changes ({dirtyFiles.length})
+                  </button>
+                )}
+                <button
+                  onClick={handleSaveFile}
+                  disabled={
+                    isSaving ||
+                    (!activeFile?.isDirty &&
+                      !(activeFile && draftFileIds.has(activeFile.id)))
+                  }
+                  title={`Save changes · ${shortcutHint("save-file")}`}
+                  className="editor-toolbar-button inline-flex items-center gap-1.5 rounded-lg border border-ide-secondary/30 bg-ide-secondary/[0.10] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--ide-color-secondary-readable)] transition hover:bg-ide-secondary/20 disabled:opacity-80 sm:text-[11px]"
+                >
+                  <span>{isSaving ? "Saving..." : "Save"}</span>
+                  <kbd className="hidden text-[9px] text-ide-text-tertiary lg:inline">
+                    {shortcutHint("save-file")}
+                  </kbd>
+                </button>
+                <button
+                  onClick={handleRunCode}
+                  disabled={isRunningCode || !activeFile}
+                  title={`Run preview · ${shortcutHint("run-f5")} / ${shortcutHint("run-alt-r")}`}
+                  className="editor-toolbar-button inline-flex items-center gap-1.5 rounded-lg border border-ide-accent/35 bg-ide-accent/10 px-3 py-1.5 text-[10px] font-semibold text-[var(--ide-color-accent-readable)] transition hover:bg-ide-accent/[0.18] active:scale-[.98] disabled:opacity-80 sm:text-[11px]"
+                >
+                  <Play
+                    className={`h-3 w-3 fill-current ${isRunningCode ? "animate-spin" : ""}`}
+                  />
+                  <span>{isRunningCode ? "Running..." : "Run"}</span>
+                </button>
+                <button
+                  onClick={() => setIsAiDrawerOpen((prev) => !prev)}
+                  title={`Toggle AI Assistant · ${shortcutHint("toggle-ai-drawer")}`}
+                  aria-label="Toggle AI Assistant"
+                  className="editor-toolbar-button flex items-center gap-1 rounded-lg p-1.5 text-ide-text-tertiary transition hover:bg-ide-hover hover:text-ide-text-strong"
+                >
+                  <Bot className="h-4 w-4" style={{ color: theme.primary }} />
+                  <span className="hidden text-[11px] md:inline">AI</span>
+                  {isAiDrawerOpen ? (
+                    <PanelRightClose className="ml-0.5 h-3.5 w-3.5" />
+                  ) : (
+                    <PanelRightOpen className="ml-0.5 h-3.5 w-3.5 text-ide-secondary" />
+                  )}
+                </button>
+                <IconButton
+                  label="Open editor settings"
+                  shortcut={shortcutHint("settings")}
+                  onClick={() => setIsSettingsOpen(true)}
+                  className="editor-icon-button"
+                >
+                  <Settings2 aria-hidden="true" />
+                </IconButton>
+                <IconButton
+                  label="Keyboard shortcuts"
+                  shortcut={shortcutHint("shortcuts-dialog")}
+                  onClick={() => window.dispatchEvent(new CustomEvent("devpulse:open-shortcuts"))}
+                  className="editor-icon-button"
+                >
+                  <CircleHelp aria-hidden="true" />
+                </IconButton>
+              </div>
+            </>
           )}
         </div>
-      )}
-      {imagePreview && (
-        <div className="fixed bottom-7 left-[208px] right-0 top-10 z-[45] bg-[#0A0A0F]">
-          <ImagePreviewTab {...imagePreview} onClose={closeImagePreview} />
+      </header>
+
+      {/* Main 3-Pane Body */}
+      <div className="editor-workbench-panes flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        {/* Left Pane: Files Explorer Drawer (Collapsible) */}
+        {isFileTreeOpen && (
+          <div
+            className="editor-explorer-pane relative bg-ide-sidebar-bg border-r border-ide-elevated flex flex-col justify-between shrink-0 font-mono text-xs overflow-y-auto"
+            onContextMenu={(event) => {
+              if (!(event.target as HTMLElement).closest('[role="treeitem"]')) {
+                openExplorerMenu(event, "root");
+              }
+            }}
+          >
+            {searchMode === "workspace" && (
+              <section className="absolute inset-0 z-10 flex flex-col overflow-hidden border-r border-[color-mix(in_srgb,var(--ide-color-secondary)_15%,transparent)] bg-gradient-to-b from-ide-surface-raised via-ide-tab-inactive to-ide-panel shadow-[18px_0_45px_color-mix(in_srgb,var(--ide-color-shadow-color)_80%,transparent),inset_-1px_0_0_color-mix(in_srgb,var(--ide-color-secondary)_8%,transparent)]">
+                <div className="border-b border-ide-border-subtle bg-gradient-to-r from-[color-mix(in_srgb,var(--ide-color-secondary)_10%,transparent)] via-transparent to-[color-mix(in_srgb,var(--ide-color-accent)_4%,transparent)] p-3 shadow-[0_8px_24px_color-mix(in_srgb,var(--ide-color-shadow-color)_45%,transparent)]">
+                  <div className="mb-3 flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-[color-mix(in_srgb,var(--ide-color-secondary)_20%,transparent)] bg-gradient-to-br from-[color-mix(in_srgb,var(--ide-color-secondary)_20%,transparent)] to-[color-mix(in_srgb,var(--ide-color-accent)_8%,transparent)] shadow-[0_4px_14px_color-mix(in_srgb,var(--ide-color-secondary)_16%,transparent)]">
+                        <SearchCode className="h-3.5 w-3.5 text-ide-secondary" />
+                      </div>
+                      <div>
+                        <h2 className="text-[10px] font-semibold uppercase tracking-[0.16em] text-ide-text-secondary">
+                          Search
+                        </h2>
+                        <p className="mt-0.5 text-[9px] text-ide-muted">
+                          Across workspace files
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSearchMode(null)}
+                      title="Close search (Esc)"
+                      aria-label="Close workspace search"
+                      className="rounded-lg border border-ide-border-subtle bg-ide-input-bg p-1.5 text-ide-muted transition hover:border-ide-border hover:bg-ide-hover hover:text-ide-text-strong"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2 rounded-xl border border-[color-mix(in_srgb,var(--ide-color-secondary)_25%,transparent)] bg-ide-input-bg px-2.5 py-2 shadow-[0_6px_22px_color-mix(in_srgb,var(--ide-color-shadow-color)_95%,transparent),inset_0_1px_0_color-mix(in_srgb,var(--ide-color-text-strong)_4.5%,transparent)] transition focus-within:border-[color-mix(in_srgb,var(--ide-color-secondary)_55%,transparent)] focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--ide-color-secondary)_12%,transparent),0_8px_25px_color-mix(in_srgb,var(--ide-color-shadow-color)_87.5%,transparent)]">
+                    <Search className="h-3.5 w-3.5 shrink-0 text-ide-secondary" />
+                    <input
+                      ref={searchInputRef}
+                      type="text"
+                      value={searchQuery}
+                      onChange={(event) => setSearchQuery(event.target.value)}
+                      onKeyDown={handleSearchInputKeyDown}
+                      placeholder="Search in files..."
+                      aria-label="Search text across workspace files"
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="min-w-0 flex-1 bg-transparent text-[11px] text-ide-text-strong outline-none placeholder:text-ide-muted"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery("")}
+                        title="Clear search"
+                        aria-label="Clear search"
+                        className="rounded p-0.5 text-ide-muted hover:text-ide-text-strong"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-2 flex items-center justify-between px-0.5">
+                    <span className="text-[9px] uppercase tracking-[0.12em] text-ide-muted">
+                      {searchQuery.trim() ? "Results" : "Find text in project"}
+                    </span>
+                    {searchQuery.trim() && (
+                      <span className="rounded-full border border-[color-mix(in_srgb,var(--ide-color-secondary)_15%,transparent)] bg-[color-mix(in_srgb,var(--ide-color-secondary)_8%,transparent)] px-2 py-0.5 text-[9px] font-medium text-ide-secondary">
+                        {workspaceSearchMatches.length}{" "}
+                        {workspaceSearchMatches.length === 1
+                          ? "match"
+                          : "matches"}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex-1 space-y-1 overflow-y-auto p-2">
+                  {!searchQuery.trim() ? (
+                    <div className="mt-4 rounded-xl border border-ide-border-subtle bg-ide-input-bg px-3 py-4 text-center">
+                      <SearchCode className="mx-auto h-5 w-5 text-ide-secondary" />
+                      <p className="mt-2 text-[10px] text-ide-muted">
+                        Search all files in this workspace
+                      </p>
+                      <p className="mt-1 text-[9px] text-ide-muted">
+                        Press Esc to close
+                      </p>
+                    </div>
+                  ) : workspaceSearchMatches.length === 0 ? (
+                    <p className="rounded-xl border border-ide-border-subtle bg-ide-input-bg px-3 py-5 text-center text-[10px] text-ide-muted">
+                      No matches found.
+                    </p>
+                  ) : (
+                    workspaceSearchMatches.map((match, index) => (
+                      <button
+                        key={`${match.file.id}-${match.line}-${match.column}-${index}`}
+                        type="button"
+                        onClick={() => openWorkspaceSearchMatch(match)}
+                        className="group w-full rounded-xl border border-transparent bg-ide-input-bg px-2.5 py-2 text-left transition hover:border-[color-mix(in_srgb,var(--ide-color-secondary)_20%,transparent)] hover:bg-gradient-to-r hover:from-[color-mix(in_srgb,var(--ide-color-secondary)_10%,transparent)] hover:to-[color-mix(in_srgb,var(--ide-color-accent)_3.5%,transparent)] hover:shadow-[0_5px_18px_color-mix(in_srgb,var(--ide-color-shadow-color)_60%,transparent)]"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <FileCode className="h-3 w-3 shrink-0 text-ide-secondary group-hover:text-ide-text-strong" />
+                          <span className="truncate font-mono text-[9px] text-ide-text-secondary group-hover:text-ide-text-strong">
+                            {match.file.path}
+                          </span>
+                        </span>
+                        <span className="mt-1.5 flex min-w-0 items-center gap-2 pl-[18px]">
+                          <span className="shrink-0 rounded border border-ide-border-subtle bg-ide-input-bg px-1 text-[8px] text-ide-muted">
+                            {match.line + 1}
+                          </span>
+                          <span className="truncate font-mono text-[9px] text-ide-muted group-hover:text-ide-text-secondary">
+                            {match.text.trim() || "(empty line)"}
+                          </span>
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </section>
+            )}
+            <div className="p-3 space-y-4">
+              {/* Header with Project Name + Action Icons */}
+              <div className="editor-explorer-header flex min-w-0 items-center justify-between gap-2 pb-2 border-b border-ide-border">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <div className="w-2.5 h-2.5 rounded bg-ide-accent shrink-0" />
+                  <span
+                    className="block min-w-0 flex-1 truncate font-bold text-ide-text-strong text-xs"
+                    title={loadedProjectName || "Local workspace"}
+                  >
+                    {loadedProjectName || "Local workspace"}
+                  </span>
+                </div>
+
+                <div className="editor-explorer-header-actions flex shrink-0 items-center">
+                  <button
+                    onClick={() => setIsCreatingFolder(true)}
+                    title={`New Folder · ${shortcutHint("new-folder")}`}
+                    aria-label="New Folder"
+                    className="editor-icon-button editor-explorer-header-action rounded hover:bg-ide-surface-hover text-ide-text-dim hover:text-ide-text-strong"
+                  >
+                    <FolderPlus className="h-4 w-4" />
+                  </button>
+                  <button
+                    onClick={() => setIsCreatingFile(true)}
+                    title={`New File · ${shortcutHint("new-file")}`}
+                    aria-label="New File"
+                    className="editor-icon-button editor-explorer-header-action rounded hover:bg-ide-surface-hover text-ide-text-dim hover:text-ide-text-strong"
+                  >
+                    <FilePlus className="h-4 w-4" />
+                  </button>
+                  <button
+                    onClick={() => void openNativeFile()}
+                    title="Open Local File"
+                    aria-label="Open Local File"
+                    className="editor-icon-button editor-explorer-header-action rounded hover:bg-ide-surface-hover text-ide-text-dim hover:text-ide-text-strong"
+                  >
+                    <FolderOpen className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Dynamic File List */}
+              <div
+                className="editor-explorer-tree space-y-1"
+                onContextMenu={(event) => {
+                  if (event.target === event.currentTarget) {
+                    openExplorerMenu(event, "root");
+                  }
+                }}
+              >
+                <div className="flex items-center justify-between text-[10px] text-ide-text-dim uppercase tracking-wider px-1">
+                  <span>WORKSPACE FILES ({treeFiles.length})</span>
+                </div>
+                <div className="editor-explorer-filter-row flex items-center gap-1">
+                  <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ide-text-dim" />
+                  <input
+                    value={explorerFilter}
+                    onChange={(event) => setExplorerFilter(event.target.value)}
+                    className="ide-input editor-explorer-filter min-w-0 flex-1"
+                    placeholder="Filter files"
+                    aria-label="Filter workspace files"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedFolder("")}
+                  onContextMenu={(event) => openExplorerMenu(event, "root")}
+                  onKeyDown={(event) => {
+                    if (event.key === "F2" || event.key === "Delete") {
+                      event.preventDefault();
+                    } else if (event.ctrlKey && event.key.toLowerCase() === "v") {
+                      event.preventDefault();
+                      void pasteWorkspaceItem("");
+                    }
+                  }}
+                  className={`flex w-full items-center gap-2 rounded px-2 py-1.5 text-left transition-colors ${selectedFolder === "" ? "bg-ide-surface-hover-strong text-ide-text-strong" : "text-ide-text-tertiary hover:bg-ide-surface hover:text-ide-text-strong"}`}
+                >
+                  <Folder className="h-3.5 w-3.5 text-ide-accent" />
+                  <span>Workspace root</span>
+                </button>
+
+                {treeFiles.length === 0 && treeFolders.length === 0 ? (
+                  <div className="p-4 text-center text-[11px] text-ide-muted space-y-2">
+                    <p>No files loaded.</p>
+                    <button
+                      onClick={() => setIsCreatingFile(true)}
+                      className="px-2.5 py-1 rounded bg-ide-surface text-ide-text-strong hover:bg-ide-surface-hover text-[10px]"
+                    >
+                      + Create First File
+                    </button>
+                  </div>
+                ) : explorerFilter.trim() ? (
+                  <div className="space-y-1">
+                    {treeFiles
+                      .filter((file) =>
+                        file.path
+                          .toLowerCase()
+                          .includes(explorerFilter.trim().toLowerCase()),
+                      )
+                      .map((file) => (
+                        <button
+                          type="button"
+                          key={file.id}
+                          onClick={() => openFileInEditor(file)}
+                          className={`flex w-full min-w-0 items-center gap-2 truncate rounded px-2 py-1.5 text-left ${activeFile?.id === file.id ? "editor-explorer-active" : "text-ide-muted hover:bg-ide-surface"}`}
+                          title={file.path}
+                        >
+                          <span className="editor-file-type">{file.iconType}</span>
+                          <span className="truncate">{file.path}</span>
+                        </button>
+                      ))}
+                  </div>
+                ) : (
+                  renderExplorerContents()
+                )}
+              </div>
+
+              {isCreatingFolder && (
+                <form
+                  onSubmit={handleCreateNewFolder}
+                  className="p-2 bg-ide-surface border border-ide-border-strong rounded-xl space-y-2"
+                >
+                  <div className="text-[10px] text-ide-muted">
+                    New folder in {selectedFolder || "workspace root"}
+                  </div>
+                  <input
+                    type="text"
+                    autoFocus
+                    placeholder="folder-name"
+                    value={newFolderNameInput}
+                    aria-invalid={Boolean(newFolderNameError)}
+                    onChange={(e) => setNewFolderNameInput(e.target.value)}
+                    className="w-full px-2 py-1 bg-ide-input-bg border border-ide-input-border rounded-lg text-xs font-mono text-ide-text-strong focus:outline-none"
+                  />
+                  <div className="flex justify-end gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setIsCreatingFolder(false)}
+                      className="px-2 py-0.5 text-[10px] text-ide-muted"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-2 py-0.5 text-[10px] rounded font-semibold text-ide-accent-fg"
+                      style={{ backgroundColor: theme.primary }}
+                    >
+                      Create Folder
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* Inline New File Form if opened */}
+              {isCreatingFile && (
+                <form
+                  onSubmit={handleCreateNewFile}
+                  className="p-2 bg-ide-surface border border-ide-border-strong rounded-xl space-y-2"
+                >
+                  <div className="text-[10px] text-ide-muted">
+                    New file in {selectedFolder || "workspace root"}
+                  </div>
+                  <input
+                    type="text"
+                    autoFocus
+                    placeholder="filename.ext"
+                    value={newFileNameInput}
+                    aria-invalid={Boolean(newFileNameError)}
+                    onChange={(e) => {
+                      setNewFileNameInput(e.target.value);
+                      setNewFileNameError("");
+                    }}
+                    className="w-full px-2 py-1 bg-ide-input-bg border border-ide-input-border rounded-lg text-xs font-mono text-ide-text-strong focus:outline-none"
+                  />
+                  <div className="flex justify-end gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setIsCreatingFile(false)}
+                      className="px-2 py-0.5 text-[10px] text-ide-muted"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-2 py-0.5 text-[10px] rounded font-semibold text-ide-accent-fg"
+                      style={{ backgroundColor: theme.primary }}
+                    >
+                      Add
+                    </button>
+                  </div>
+                  {newFileNameError && (
+                    <p role="alert" className="text-[10px] text-ide-danger">
+                      {newFileNameError}
+                    </p>
+                  )}
+                </form>
+              )}
+            </div>
+
+            {/* Bottom Actions */}
+            <div className="editor-explorer-footer shrink-0 p-3 border-t border-ide-border flex items-center justify-between text-xs text-ide-muted">
+              <button
+                onClick={requestCloseProject}
+                title="Close Folder"
+                className="hover:text-ide-text-strong"
+              >
+                ← Close Folder
+              </button>
+              <span title={`Total: ${treeFiles.length} files`}>Total: {treeFiles.length} files</span>
+            </div>
+          </div>
+        )}
+        {isFileTreeOpen && (
+          <div
+            className="ide-resizer ide-resizer-vertical editor-explorer-resizer"
+            role="separator"
+            tabIndex={0}
+            aria-label="Resize Explorer panel"
+            aria-orientation="vertical"
+            aria-valuenow={explorerWidth}
+            aria-valuemin={180}
+            aria-valuemax={360}
+            onPointerDown={(event) => {
+              explorerResizeStartRef.current = {
+                pointerX: event.clientX,
+                width: explorerWidth,
+              };
+              setIsResizingExplorer(true);
+              event.currentTarget.setPointerCapture(event.pointerId);
+            }}
+            onDoubleClick={() => setExplorerWidth(256)}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+              event.preventDefault();
+              setExplorerWidth((width) =>
+                Math.max(180, Math.min(360, width + (event.key === "ArrowRight" ? 12 : -12))),
+              );
+            }}
+          />
+        )}
+
+        {/* Center Pane: Active Code Editor */}
+        <div className="editor-center-pane flex min-h-0 min-w-0 flex-1 flex-col bg-ide-editor-bg overflow-hidden">
+          {/* Tabs Bar */}
+          <div className="editor-tabs-bar h-9 bg-ide-panel border-b border-ide-elevated flex items-center justify-between px-2 shrink-0">
+            <div className="editor-tabs-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+              {openFiles.length === 0 ? (
+                <span className="text-[11px] text-ide-text-dim font-mono px-2">
+                  No files open
+                </span>
+              ) : (
+                sortedOpenFiles.map((file) => (
+                  <div
+                    key={file.id}
+                    onClick={() => setActiveFileId(file.id)}
+                    draggable
+                    onDragStart={(event) => {
+                      event.dataTransfer.setData("text/plain", file.id);
+                      event.dataTransfer.effectAllowed = "move";
+                    }}
+                    onDragOver={(event) => event.preventDefault()}
+                    onDrop={(event) => {
+                      event.preventDefault();
+                      const fromFileId = event.dataTransfer.getData("text/plain");
+                      if (fromFileId) reorderOpenFiles(fromFileId, file.id);
+                    }}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      setTabMenu({ fileId: file.id, x: event.clientX, y: event.clientY });
+                    }}
+                    onKeyDown={(event) => {
+                      if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+                      event.preventDefault();
+                      const nextIndex = sortedOpenFiles.findIndex((tab) => tab.id === file.id) +
+                        (event.key === "ArrowRight" ? 1 : -1);
+                      const next = sortedOpenFiles[(nextIndex + sortedOpenFiles.length) % sortedOpenFiles.length];
+                      if (next) {
+                        setActiveFileId(next.id);
+                        document.getElementById(`editor-tab-${next.id}`)?.focus();
+                      }
+                    }}
+                    id={`editor-tab-${file.id}`}
+                    role="tab"
+                    aria-selected={activeFile?.id === file.id}
+                    tabIndex={activeFile?.id === file.id ? 0 : -1}
+                    aria-label={`${file.name}${pinnedTabs.includes(file.id) ? ", pinned" : ""}`}
+                    title={file.path}
+                    className={`editor-file-tab group h-8 px-3 rounded-t-lg flex items-center gap-2 text-xs font-mono border-t-2 transition-colors cursor-pointer ${
+                      activeFile?.id === file.id
+                        ? "bg-ide-editor-bg text-ide-text-strong font-semibold border-ide-accent"
+                        : "bg-ide-tab-inactive text-ide-muted border-transparent hover:text-ide-text-strong"
+                    }`}
+                  >
+                    <span className="editor-file-type text-[10px] px-1 rounded bg-ide-accent-soft font-bold uppercase">
+                      {file.iconType}
+                    </span>
+                    <span className="editor-file-tab-name">{file.name}</span>
+                    {pinnedTabs.includes(file.id) && (
+                      <Pin className="h-3 w-3 text-ide-accent" aria-label="Pinned tab" />
+                    )}
+                    {file.isDirty && (
+                      <span
+                        title="Unsaved changes"
+                        aria-label="Unsaved changes"
+                        className="w-1.5 h-1.5 rounded-full bg-ide-success"
+                      />
+                    )}
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeFileFromEditor(file.id);
+                      }}
+                      type="button"
+                      title={`Close ${file.name} · ${shortcutHint("close-tab")}`}
+                      aria-label={`Close ${file.name}`}
+                      className="editor-icon-button opacity-0 group-hover:opacity-100 hover:text-ide-text-strong text-ide-muted rounded"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="editor-tabs-actions flex items-center gap-2 text-xs text-ide-muted pr-2">
+              <IconButton
+                label={isSplitEditor ? "Close split editor" : "Split editor"}
+                shortcut={shortcutHint("split-editor")}
+                onClick={() => setIsSplitEditor((split) => !split)}
+                aria-pressed={isSplitEditor}
+                className="editor-icon-button"
+              >
+                <Split aria-hidden="true" />
+              </IconButton>
+              <IconButton
+                label={isZenMode ? "Exit focus mode" : "Focus editor"}
+                shortcut={shortcutHint("focus-mode")}
+                onClick={() => setIsZenMode((mode) => !mode)}
+                className="editor-icon-button"
+              >
+                <Columns aria-hidden="true" />
+              </IconButton>
+            </div>
+          </div>
+
+          {/* Interactive Code Editor Area */}
+          <div className={`editor-code-area relative flex min-h-[180px] flex-1 overflow-hidden font-mono text-xs ${isSplitEditor ? "editor-split-view" : ""}`}>
+            {searchMode === "file" && (
+              <section className="absolute right-4 top-3 z-30 w-[min(390px,calc(100%-2rem))] overflow-hidden rounded-2xl border border-ide-border bg-gradient-to-br from-ide-surface-raised via-ide-topbar-bg to-ide-bg shadow-ide-shadow-strong backdrop-blur-xl">
+                  <div className="h-px bg-gradient-to-r from-ide-accent/70 via-ide-secondary/60 to-ide-warm-accent/40" />
+                <div className="flex items-center gap-2 border-b border-ide-border-subtle px-3 py-2.5">
+                  <Search className="h-4 w-4 shrink-0 text-ide-accent" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={(event) => {
+                      setSearchQuery(event.target.value);
+                      setQuickOpenSelection(0);
+                    }}
+                    onKeyDownCapture={(event) => {
+                      if (event.key === "F3") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        navigateFileSearch(event.shiftKey ? -1 : 1);
+                      } else if (
+                        event.altKey &&
+                        ["c", "w", "r"].includes(event.key.toLowerCase())
+                      ) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        toggleFindOption(
+                          event.key.toLowerCase() === "c"
+                            ? "case"
+                            : event.key.toLowerCase() === "w"
+                              ? "word"
+                              : "regex",
+                        );
+                      }
+                    }}
+                    onKeyDown={handleSearchInputKeyDown}
+                    placeholder="Find in current file..."
+                    aria-label="Find in current file"
+                    aria-invalid={Boolean(
+                      findResult.error ||
+                      (searchQuery && activeFileMatches.length === 0),
+                    )}
+                    autoComplete="off"
+                    spellCheck={false}
+                    className={`min-w-0 flex-1 rounded-md border px-1 py-1 text-xs text-ide-text-strong outline-none placeholder:text-ide-text-placeholder ${
+                      findResult.error ||
+                      (searchQuery && activeFileMatches.length === 0)
+                        ? "border-ide-danger/70"
+                        : "border-transparent bg-transparent"
+                    }`}
+                  />
+                  {searchMode === "file" && (
+                    <>
+                      <span
+                        aria-live="polite"
+                        className={`whitespace-nowrap text-[10px] ${
+                          findResult.error ||
+                          (searchQuery && activeFileMatches.length === 0)
+                            ? "text-ide-danger"
+                            : "text-ide-text-tertiary"
+                        }`}
+                      >
+                        {findResult.error
+                          ? "Invalid regex"
+                          : activeFileMatches.length === 0
+                            ? "No results"
+                            : `${activeFileMatchIndex + 1} of ${activeFileMatches.length}`}
+                      </span>
+                      {[
+                        {
+                          label: "Match Case",
+                          value: findMatchCase,
+                          toggle: () => toggleFindOption("case"),
+                          text: "Aa",
+                        },
+                        {
+                          label: "Match Whole Word",
+                          value: findWholeWord,
+                          toggle: () => toggleFindOption("word"),
+                          text: "ab",
+                        },
+                        {
+                          label: "Use Regular Expression",
+                          value: findUseRegex,
+                          toggle: () => toggleFindOption("regex"),
+                          text: ".*",
+                        },
+                      ].map((option) => (
+                        <button
+                          key={option.label}
+                          type="button"
+                          title={option.label}
+                          aria-label={option.label}
+                          aria-pressed={option.value}
+                          onClick={option.toggle}
+                          className={`rounded-md px-1 py-1 font-mono text-[10px] transition ${
+                            option.value
+                              ? "bg-ide-secondary/25 text-[var(--ide-color-secondary-readable)]"
+                              : "text-ide-muted hover:bg-ide-hover hover:text-ide-text-strong"
+                          }`}
+                        >
+                          {option.text}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        title="Find in Selection"
+                        aria-label="Find in Selection"
+                        aria-pressed={findInSelection}
+                        onClick={() => {
+                          findControllerRef.current!.setSelection(
+                            findInSelection ? null : findSelectionRange,
+                          );
+                          setFindInSelection((enabled) => !enabled);
+                          setFindHistoryTick((tick) => tick + 1);
+                        }}
+                        className={`rounded-md px-1 py-1 text-[10px] ${
+                          findInSelection
+                            ? "bg-ide-secondary/25 text-[var(--ide-color-secondary-readable)]"
+                            : "text-ide-muted hover:bg-ide-hover hover:text-ide-text-strong"
+                        }`}
+                      >
+                        Sel
+                      </button>
+                      <button
+                        type="button"
+                        title={`Toggle Replace (${shortcutHint("monaco-replace")})`}
+                        aria-label="Toggle Replace"
+                        aria-expanded={isReplaceOpen}
+                        onClick={() => setIsReplaceOpen((open) => !open)}
+                        className="rounded-md px-1 py-1 text-[10px] text-ide-muted transition hover:bg-ide-hover hover:text-ide-text-strong"
+                      >
+                        ▾
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    title="Previous match (Shift+Enter)"
+                    aria-label="Previous match"
+                    disabled={activeFileMatches.length === 0}
+                    onClick={() => navigateFileSearch(-1)}
+                    className="rounded-lg px-1.5 py-1 text-ide-text-tertiary transition hover:bg-ide-hover hover:text-ide-text-strong disabled:opacity-30"
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    title="Next match (Enter)"
+                    aria-label="Next match"
+                    disabled={activeFileMatches.length === 0}
+                    onClick={() => navigateFileSearch(1)}
+                    className="rounded-lg px-1.5 py-1 text-ide-text-tertiary transition hover:bg-ide-hover hover:text-ide-text-strong disabled:opacity-30"
+                  >
+                    ↓
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeFileFind}
+                    title="Close (Esc)"
+                    aria-label="Close search"
+                    className="rounded p-1 text-ide-muted transition hover:bg-ide-hover hover:text-ide-text-strong"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between border-t border-ide-border-subtle px-3 py-2 text-[9px] text-ide-text-dim">
+                  <span>{findResult.error ?? "Current file"}</span>
+                  <span>Enter to cycle · Esc to close</span>
+                </div>
+                {searchMode === "file" && isReplaceOpen && (
+                  <div className="flex items-center gap-2 border-t border-ide-border-subtle px-3 py-2">
+                    <input
+                      ref={replaceInputRef}
+                      value={replaceQuery}
+                      onChange={(event) => setReplaceQuery(event.target.value)}
+                      aria-label="Replace with"
+                      placeholder="Replace with..."
+                      className="min-w-0 flex-1 rounded-md border border-ide-border bg-ide-input-bg px-2 py-1.5 text-[11px] text-ide-text-strong outline-none placeholder:text-ide-text-placeholder focus:border-ide-secondary/60"
+                    />
+                    <button
+                      type="button"
+                      onClick={replaceCurrentFindMatch}
+                      disabled={!activeFileMatch}
+                      className="rounded-md border border-ide-border px-2 py-1.5 text-[10px] text-ide-text-secondary hover:bg-ide-hover disabled:opacity-40"
+                    >
+                      Replace
+                    </button>
+                    <button
+                      type="button"
+                      onClick={replaceAllFindMatches}
+                      disabled={!activeFileMatches.length}
+                      title={`Replace All (${shortcutHint("replace-all")})`}
+                      className="rounded-md border border-ide-border px-2 py-1.5 text-[10px] text-ide-text-secondary hover:bg-ide-hover disabled:opacity-40"
+                    >
+                      Replace All
+                    </button>
+                  </div>
+                )}
+              </section>
+            )}
+            {!activeFile ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-xs text-ide-text-dim space-y-3">
+                <FileCode className="w-10 h-10 text-ide-gutter-fg" />
+                <p>No file selected.</p>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => setIsCreatingFile(true)}
+                    className="px-3 py-1.5 rounded-xl bg-ide-surface-raised border border-ide-border-control text-ide-text-strong hover:border-ide-border-strong"
+                  >
+                    + Create File
+                  </button>
+                  <button
+                    onClick={() => void openNativeFile()}
+                    className="px-3 py-1.5 rounded-xl bg-ide-surface-raised border border-ide-border-control text-ide-text-strong hover:border-ide-border-strong"
+                  >
+                    Open Local File
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="relative flex-1 overflow-hidden bg-ide-editor-bg">
+                  {currentCode.length === 0 && !isEditorHintDismissed && (
+                    <div
+                      className="editor-empty-hint"
+                      aria-label="Editor tips"
+                      style={{ left: editorContentLeft }}
+                    >
+                      <button
+                        type="button"
+                        className="editor-empty-hint-action"
+                        onClick={() => {
+                          setIsAiDrawerOpen(true);
+                          window.requestAnimationFrame(() =>
+                            aiQueryInputRef.current?.focus(),
+                          );
+                        }}
+                      >
+                        Generate code
+                      </button>
+                      <span className="editor-empty-hint-shortcut"> · <Kbd>{shortcutHint("open-ai")}</Kbd> · </span>
+                      <span className="editor-language-hint" ref={languagePickerRef}>
+                        <button
+                          type="button"
+                          className="editor-empty-hint-action"
+                          aria-haspopup="listbox"
+                          aria-expanded={isLanguagePickerOpen}
+                          onClick={() =>
+                            setIsLanguagePickerOpen((open) => !open)
+                          }
+                        >
+                          select a Language
+                        </button>
+                        {isLanguagePickerOpen && (
+                          <span
+                            className="editor-language-menu"
+                            role="listbox"
+                            aria-label="Select editor language"
+                          >
+                            {EDITOR_LANGUAGES.map((language, index) => (
+                              <button
+                                key={language.id}
+                                ref={
+                                  index === 0 ? firstLanguageOptionRef : null
+                                }
+                                type="button"
+                                role="option"
+                                aria-selected={
+                                  activeFile?.language === language.id
+                                }
+                                className="editor-language-option"
+                                onClick={() =>
+                                  selectEditorLanguage(language.id)
+                                }
+                              >
+                                {language.name}
+                              </button>
+                            ))}
+                          </span>
+                        )}
+                      </span>
+                      <span className="editor-empty-hint-shortcut"> · <Kbd>{shortcutHint("language-picker")}</Kbd> · </span>
+                      <button
+                        type="button"
+                        className="editor-empty-hint-action"
+                        onClick={() => dismissEditorHint(true)}
+                      >
+                        dismiss
+                      </button>
+                    </div>
+                  )}
+                  <Editor
+                    path={activeFile.path}
+                    language={getMonacoLanguageId(activeFile.language)}
+                    value={currentCode}
+                    theme={monacoThemeName}
+                    beforeMount={handleMonacoBeforeMount}
+                    onMount={handleMonacoMount}
+                    onChange={(value) => {
+                      replaceUndoRef.current = null;
+                      updateFileContent(activeFile.id, value ?? "");
+                    }}
+                    keepCurrentModel
+                    saveViewState
+                    width={isSplitEditor ? "50%" : "100%"}
+                    height="100%"
+                    className="editor-monaco-host"
+                    options={{
+                      automaticLayout: true,
+                      fontFamily: editorSettings.fontFamily,
+                      fontSize: editorSettings.fontSize,
+                      lineHeight: editorSettings.lineHeight,
+                      tabSize: editorSettings.tabSize,
+                      minimap: { enabled: editorSettings.minimap },
+                      scrollBeyondLastLine: false,
+                      smoothScrolling: true,
+                      bracketPairColorization: { enabled: true },
+                      autoClosingBrackets: "always",
+                      autoClosingQuotes: "always",
+                      autoIndent: "full",
+                      formatOnType: true,
+                      formatOnPaste: true,
+                      quickSuggestions: {
+                        other: true,
+                        comments: false,
+                        strings: true,
+                      },
+                      suggestOnTriggerCharacters: true,
+                      snippetSuggestions: "top",
+                      linkedEditing: true,
+                      inlineSuggest: { enabled: true },
+                      guides: {
+                        indentation: true,
+                        bracketPairs: true,
+                        highlightActiveIndentation: true,
+                      },
+                      wordWrap: editorSettings.wordWrap ? "on" : "off",
+                      glyphMargin: true,
+                      renderLineHighlight: "line",
+                      padding: { top: 16, bottom: 16 },
+                      cursorSmoothCaretAnimation: "on",
+                      fontLigatures: true,
+                      contextmenu: true,
+                    }}
+                  />
+                  {isSplitEditor && (
+                    <pre
+                      className="editor-split-preview"
+                      aria-label="Split editor preview"
+                    >
+                      {currentCode}
+                    </pre>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Execution Output (if run) */}
+          {fsNotice && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2 border-t border-ide-border-strong bg-ide-surface px-3 py-2 text-xs text-ide-text-secondary"
+            >
+              <span>{fsNotice}</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleGrantFolderAccess()}
+                  className="rounded-md border border-ide-border-strong px-2.5 py-1 text-[11px] font-medium text-ide-text-strong hover:bg-ide-surface-toolbar"
+                >
+                  Grant folder access
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveCopy}
+                  className="rounded-md border border-ide-border-strong px-2.5 py-1 text-[11px] font-medium text-ide-text-strong hover:bg-ide-surface-toolbar"
+                >
+                  Save a copy
+                </button>
+                <button
+                  type="button"
+                  aria-label="Dismiss local file access message"
+                  title="Dismiss message"
+                  onClick={() => setFsNotice(null)}
+                  className="rounded p-1 text-ide-text-soft hover:bg-ide-surface-toolbar hover:text-ide-text-strong"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {runOutput && (
+            <div className="h-16 bg-ide-editor-bg border-t border-ide-border p-3 text-xs font-mono text-ide-success flex items-center justify-between">
+              <pre className="whitespace-pre-wrap overflow-auto">
+                {runOutput}
+              </pre>
+              <button
+                onClick={() => setRunOutput(null)}
+                className="text-ide-text-dim hover:text-ide-text-strong text-xs"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          <TerminalPanel
+            isOpen={isTerminalOpen}
+            onClose={() => setIsTerminalOpen(false)}
+            onFocusChange={setIsTerminalFocused}
+            terminalTheme={theme.terminal}
+            projectName={terminalWorkingFolder || loadedProjectName}
+          />
+
+          {/* Bottom Editor Status Bar */}
+          <div className="editor-status-bar h-6 bg-ide-panel border-t border-ide-border px-3 flex items-center justify-between text-[11px] font-mono text-ide-statusbar-fg shrink-0">
+            <div className="editor-status-group editor-status-left">
+              <button
+                type="button"
+                className="editor-status-branch text-ide-accent flex items-center gap-1"
+                title="Current branch (preview)"
+                onClick={() => addToast({ type: "info", title: "Local preview branch", description: "Git integration will be connected by the backend." })}
+              >
+                <GitBranch className="h-3 w-3" />
+                local*
+              </button>
+              <span className="editor-status-position">
+                Ln {editorCursor.line}, Col {editorCursor.column}
+              </span>
+              <span className="editor-status-lines">
+                {activeFile ? `${editorDocumentStats.lines} Lines` : "0 Lines"}
+              </span>
+              {editorSelectionCount > 0 && (
+                <span className="editor-status-selection">
+                  {editorSelectionCount} Selected
+                </span>
+              )}
+              <span className="editor-status-chars">
+                {editorDocumentStats.chars} Chars
+              </span>
+            </div>
+
+            <div className="editor-status-group editor-status-right">
+              <button
+                type="button"
+                className="editor-status-port"
+                title={`Open integrated terminal · ${shortcutHint("toggle-terminal")}`}
+                onClick={() => setIsTerminalOpen(true)}
+              >
+                Port: 3000
+              </button>
+              <button
+                type="button"
+                className="editor-status-encoding"
+                title="Encoding: UTF-8"
+                onClick={() => addToast({ type: "info", title: "UTF-8 encoding", description: "Encoding selection is a UI preview." })}
+              >
+                UTF-8
+              </button>
+              <Dropdown
+                ref={statusLanguagePickerRef}
+                label="Language mode"
+                className="editor-status-language-dropdown"
+              >
+                <button
+                  type="button"
+                  ref={statusLanguageTriggerRef}
+                  className="editor-status-language"
+                  aria-label="Change language mode"
+                  aria-haspopup="listbox"
+                  aria-expanded={isStatusLanguagePickerOpen}
+                  title={`Change language mode · ${shortcutHint("language-picker")}`}
+                  disabled={!activeFile}
+                  onClick={openStatusLanguagePicker}
+                >
+                  {EDITOR_LANGUAGES.find(
+                    (language) => language.id === activeFile?.language,
+                  )?.name || "Plain Text"}
+                </button>
+                {isStatusLanguagePickerOpen && (
+                  <div
+                    className="editor-status-language-menu"
+                    role="listbox"
+                    aria-label="Select language"
+                    style={{
+                      bottom: statusLanguageMenuPosition.bottom,
+                      left: statusLanguageMenuPosition.left,
+                      maxHeight: statusLanguageMenuPosition.maxHeight,
+                    }}
+                  >
+                    <input
+                      ref={statusLanguageSearchRef}
+                      className="editor-status-language-search"
+                      type="search"
+                      aria-label="Search languages"
+                      placeholder="Search languages"
+                      value={statusLanguageSearch}
+                      onChange={(event) => {
+                        setStatusLanguageSearch(event.target.value);
+                        setStatusLanguageHighlight(0);
+                      }}
+                      onKeyDown={handleStatusLanguageKeyDown}
+                    />
+                    <div className="editor-status-language-options">
+                      {filteredStatusLanguages.length ? (
+                        filteredStatusLanguages.map((language, index) => (
+                          <button
+                            key={language.id}
+                            ref={(element) => {
+                              statusLanguageOptionRefs.current[index] = element;
+                            }}
+                            type="button"
+                            role="option"
+                            aria-selected={activeFile?.language === language.id}
+                            className={`editor-status-language-option ${
+                              statusLanguageHighlight === index ? "is-highlighted" : ""
+                            }`}
+                            onMouseEnter={() => setStatusLanguageHighlight(index)}
+                            onClick={() => {
+                              if (activeFile) selectEditorLanguage(language.id);
+                              setIsStatusLanguagePickerOpen(false);
+                            }}
+                          >
+                            <span>{language.name}</span>
+                            {activeFile?.language === language.id && (
+                              <Check aria-hidden="true" />
+                            )}
+                          </button>
+                        ))
+                      ) : (
+                        <div className="editor-status-language-empty">
+                          No languages found
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </Dropdown>
+              <button
+                type="button"
+                className="editor-status-notifications"
+                aria-label={`Open notifications (${toasts.length})`}
+                title="Open notifications"
+                onClick={() => setIsNotificationCenterOpen(true)}
+              >
+                <Bell className="h-3 w-3" />
+                {toasts.length > 0 && <span>{toasts.length}</span>}
+              </button>
+              <button
+                type="button"
+                className="editor-status-settings"
+                aria-label="Open editor settings"
+                title={`Editor settings (${shortcutHint("settings")})`}
+                onClick={() => setIsSettingsOpen(true)}
+              >
+                <Settings2 className="h-3 w-3" />
+              </button>
+            </div>
+          </div>
         </div>
-      )}
-      {conflict && conflictFile && (
-        <ConflictModal
-          file={conflictFile}
-          projectId={editorProjectId}
-          mine={conflict.mine}
-          details={conflict.details}
-          onKeepMine={keepMine}
-          onKeepTheirs={keepTheirs}
-          onClose={() => setConflict(null)}
-          onLoadError={reportConflictLoadError}
-        />
-      )}
-      {saveState === "error" && (
+
+        {/* Right Pane: AI Assistant Drawer (Collapsible) */}
+        {isAiDrawerOpen && (
+          <div
+            className={`editor-ai-drawer-shell ${isResizingAiPanel ? "editor-ai-drawer-resizing" : ""}`}
+            style={{ width: aiPanelWidth }}
+          >
+            <div
+              className="editor-ai-resize-handle"
+              role="separator"
+              tabIndex={0}
+              aria-label="Resize AI Assistant panel"
+              aria-orientation="vertical"
+              aria-valuenow={aiPanelWidth}
+              onPointerDown={(event) => {
+                event.preventDefault();
+                aiPanelResizeStartRef.current = {
+                  pointerX: event.clientX,
+                  width: aiPanelWidth,
+                };
+                setIsResizingAiPanel(true);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight")
+                  return;
+                event.preventDefault();
+                setAiPanelWidth((width) =>
+                  Math.max(
+                    275,
+                    Math.min(520, width + (event.key === "ArrowLeft" ? 12 : -12)),
+                  ),
+                );
+              }}
+            />
+            <div className="editor-ai-panel bg-ide-panel border-l border-ide-elevated flex flex-col justify-between shrink-0 font-sans text-xs overflow-hidden">
+            {/* AI Header */}
+            <div className="p-3 border-b border-ide-elevated flex items-center justify-between bg-ide-surface">
+              <div className="flex items-center gap-2">
+                <div
+                  className="w-5 h-5 rounded-md flex items-center justify-center text-ide-text-strong"
+                  style={{ backgroundColor: theme.primary }}
+                >
+                  <Sparkles className="w-3 h-3 text-ide-accent-fg" />
+                </div>
+                <div>
+                  <span className="font-bold text-ide-text-strong text-xs">
+                    AI Assistant
+                  </span>
+                  <span className="text-[10px] text-ide-accent font-mono ml-1.5">
+                    Interactive Engine
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsAiDrawerOpen(false)}
+                title="Close AI Assistant"
+                aria-label="Close AI Assistant"
+                className="editor-ai-close"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* AI Chat Stream */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-4 select-text">
+              <div className="editor-ai-context px-2.5 py-1 rounded-lg bg-ide-surface border border-ide-border-control text-[11px] font-mono text-ide-text-tertiary flex items-center gap-1.5">
+                <FileCode className="w-3 h-3 text-ide-accent" />
+                <span>
+                  Context: {activeFile ? activeFile.name : "Workspace"}
+                </span>
+              </div>
+
+              {aiHistory.length === 0 ? (
+                <div className="editor-ai-empty-state p-4 text-center text-xs text-ide-text-dim space-y-2">
+                  <p>
+                    Ask anything about your code or request functions,
+                    optimizations, and bug fixes.
+                  </p>
+                </div>
+              ) : (
+                aiHistory.map((item, i) => (
+                  <div key={i} className="space-y-2">
+                    <div className="text-[11px] font-bold font-mono text-ide-text-secondary">
+                      {item.sender}
+                    </div>
+                    <div className="p-3 rounded-xl bg-ide-surface border border-ide-border-control text-ide-text-strong text-xs leading-relaxed">
+                      {item.text}
+                    </div>
+
+                    {item.code && (
+                      <div className="bg-ide-editor-bg border border-ide-border rounded-xl overflow-hidden font-mono text-xs">
+                        <pre className="p-3 text-[11px] text-ide-text leading-relaxed overflow-x-auto">
+                          <code>{item.code}</code>
+                        </pre>
+                        <div className="p-2 border-t border-ide-border flex justify-between">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard
+                                .writeText(item.code || "")
+                                .then(() => addToast({ type: "success", title: "Code copied" }))
+                                .catch((error: unknown) =>
+                                  addToast({
+                                    type: "error",
+                                    title: "Could not copy code",
+                                    description: error instanceof Error ? error.message : "Clipboard access denied.",
+                                  }),
+                                );
+                            }}
+                            className="px-3 py-1 rounded-lg text-xs text-ide-text-soft hover:bg-ide-hover"
+                          >
+                            Copy code
+                          </button>
+                          <button
+                            onClick={() => applyDiffToActiveFile(item.code!)}
+                            className="px-3 py-1 rounded-lg text-xs font-semibold text-ide-accent-fg"
+                            style={{ backgroundColor: theme.primary }}
+                          >
+                            Apply Diff to Editor
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+
+              {isAiLoading && (
+                <div className="p-3 text-xs text-ide-accent font-mono flex items-center gap-2">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  <span>
+                    AI generating code for {activeFile?.name || "file"}...
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Bottom Prompt Input */}
+            <div className="p-3 border-t border-ide-elevated bg-ide-surface">
+              <form onSubmit={handleSendAi} className="relative">
+                {aiHistory.length === 0 && (
+                  <div className="editor-ai-suggestions" aria-label="Suggested prompts">
+                    {[
+                      "Explain this file",
+                      "Find potential bugs",
+                      "Suggest a refactor",
+                    ].map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        onClick={() => setAiQuery(prompt)}
+                      >
+                        {prompt}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <textarea
+                  ref={aiQueryInputRef}
+                  placeholder="Ask AI to write or fix code..."
+                  value={aiQuery}
+                  onChange={(e) => setAiQuery(e.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      event.currentTarget.form?.requestSubmit();
+                    }
+                  }}
+                  aria-label="Ask AI to write or fix code"
+                  className="editor-ai-input w-full pl-3 pr-10 py-2.5 bg-ide-surface border border-ide-border-control rounded-xl text-xs text-ide-text-strong placeholder-ide-text-placeholder focus:outline-none focus:border-ide-focus-ring"
+                />
+                <button
+                  type="submit"
+                  aria-label="Send prompt to AI"
+                  title="Send prompt"
+                  className="editor-ai-send absolute right-2 top-2 p-1.5 rounded-lg text-ide-accent-fg"
+                  style={{ backgroundColor: theme.primary }}
+                >
+                  <Send className="w-3 h-3 text-ide-accent-fg" />
+                </button>
+              </form>
+            </div>
+            </div>
+          </div>
+        )}
+      </div>
+      {explorerMenu && (() => {
+        const targetFile = explorerMenu.fileId
+          ? treeFiles.find((file) => file.id === explorerMenu.fileId)
+          : undefined;
+        const targetPath = targetFile?.path ?? explorerMenu.path ?? "";
+        const targetName = targetPath.split("/").pop() ?? "";
+        const parentPath = targetPath.split("/").slice(0, -1).join("/");
+        const menuItem = (
+          label: string,
+          action: () => void,
+          shortcut?: string,
+        ) => ({ label, action, shortcut });
+        const separator = { separator: true as const };
+        const items = explorerMenu.type === "root"
+          ? [
+              menuItem("New File", () => {
+                setSelectedFolder("");
+                setNewFileNameInput("");
+                setNewFileNameError("");
+                setIsCreatingFile(true);
+              }),
+              menuItem("New Folder", () => {
+                setSelectedFolder("");
+                setNewFolderNameInput("");
+                setNewFolderNameError("");
+                setIsCreatingFolder(true);
+              }),
+              separator,
+              menuItem("Paste", () => void pasteWorkspaceItem(""), "Ctrl+V"),
+            ]
+          : explorerMenu.type === "folder"
+            ? [
+                menuItem("New File", () => {
+                  setSelectedFolder(targetPath);
+                  setNewFileNameInput("");
+                  setNewFileNameError("");
+                  setIsCreatingFile(true);
+                }),
+                menuItem("New Folder", () => {
+                  setSelectedFolder(targetPath);
+                  setNewFolderNameInput("");
+                  setNewFolderNameError("");
+                  setIsCreatingFolder(true);
+                }),
+                separator,
+                menuItem("Open in Integrated Terminal", () => {
+                  setTerminalWorkingFolder(targetPath);
+                  setIsTerminalOpen(true);
+                }),
+                separator,
+                menuItem("Cut", () => setTreeClipboard({ type: "folder", path: targetPath, operation: "cut" }), "Ctrl+X"),
+                menuItem("Copy", () => setTreeClipboard({ type: "folder", path: targetPath, operation: "copy" }), "Ctrl+C"),
+                menuItem("Paste", () => {
+                  setSelectedFolder(targetPath);
+                  void pasteWorkspaceItem(targetPath);
+                }, "Ctrl+V"),
+                separator,
+                menuItem("Copy Path", () => void copyExplorerPath(targetPath, false)),
+                menuItem("Copy Relative Path", () => void copyExplorerPath(targetPath, true)),
+                separator,
+                menuItem("Rename", () => {
+                  setSelectedFolder(parentPath);
+                  setRenameValue(targetName);
+                  setRenameError("");
+                  setRenamingFolderPath(targetPath);
+                }, "F2"),
+                menuItem("Delete", () => void deleteExplorerFolder(targetPath), "Del"),
+              ]
+            : [
+                menuItem("Open", () => targetFile && openFileInEditor(targetFile)),
+                menuItem("Open to the Side", () => {
+                  if (targetFile) {
+                    openFileInEditor(targetFile);
+                    setIsSplitEditor(true);
+                  }
+                }),
+                separator,
+                menuItem("Cut", () => setTreeClipboard({ type: "file", path: targetPath, operation: "cut" }), "Ctrl+X"),
+                menuItem("Copy", () => setTreeClipboard({ type: "file", path: targetPath, operation: "copy" }), "Ctrl+C"),
+                menuItem("Duplicate", () => {
+                  void pasteWorkspaceItem(parentPath, {
+                    type: "file",
+                    path: targetPath,
+                    operation: "copy",
+                  });
+                }),
+                separator,
+                menuItem("Copy Path", () => void copyExplorerPath(targetPath, false)),
+                menuItem("Copy Relative Path", () => void copyExplorerPath(targetPath, true)),
+                separator,
+                menuItem("Rename", () => {
+                  if (targetFile) {
+                    setRenameValue(targetFile.name);
+                    setRenameError("");
+                    setRenamingFileId(targetFile.id);
+                    setSelectedFolder(parentPath);
+                  }
+                }, "F2"),
+                menuItem("Delete", () => targetFile && void deleteExplorerFile(targetFile), "Del"),
+              ];
+        return (
+          <div
+            ref={explorerMenuRef}
+            role="menu"
+            aria-label="Explorer actions"
+            className="fixed z-[120] min-w-56 rounded-lg border border-ide-border-strong bg-ide-panel p-1.5 text-xs text-ide-text-strong shadow-[0_12px_34px_color-mix(in_srgb,var(--ide-color-shadow-color)_32%,transparent)]"
+            style={{ left: explorerMenu.x, top: explorerMenu.y }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setExplorerMenu(null);
+                return;
+              }
+              if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+              event.preventDefault();
+              const buttons = Array.from(
+                explorerMenuRef.current?.querySelectorAll<HTMLButtonElement>(
+                  'button[role="menuitem"]:not(:disabled)',
+                ) ?? [],
+              );
+              if (buttons.length === 0) return;
+              const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+              const next = event.key === "Home"
+                ? 0
+                : event.key === "End"
+                  ? buttons.length - 1
+                  : (current + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+              buttons[next]?.focus();
+            }}
+          >
+            {items.map((item, index) =>
+              "separator" in item ? (
+                <div
+                  key={`separator-${index}`}
+                  role="separator"
+                  className="my-1 border-t border-ide-border-subtle"
+                />
+              ) : (
+                <button
+                  key={item.label}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    item.action();
+                    setExplorerMenu(null);
+                  }}
+                  className="flex w-full items-center justify-between gap-6 rounded px-2.5 py-1.5 text-left text-ide-text-secondary transition-colors hover:bg-ide-surface-hover hover:text-ide-text-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ide-focus-ring"
+                >
+                  <span>{item.label}</span>
+                  {item.shortcut && (
+                    <span className="shrink-0 text-[10px] text-ide-muted">{item.shortcut}</span>
+                  )}
+                </button>
+              ),
+            )}
+          </div>
+        );
+      })()}
+      {tabMenu && (
         <div
-          role="alert"
-          className="fixed right-4 top-4 z-50 border border-red-400/40 bg-red-950 px-4 py-2 text-xs text-red-100 shadow-lg"
+          className="editor-tab-menu"
+          style={{ left: Math.min(tabMenu.x, window.innerWidth - 190), top: Math.min(tabMenu.y, window.innerHeight - 210) }}
+          role="menu"
+          aria-label="Editor tab actions"
+          onMouseLeave={() => setTabMenu(null)}
         >
-          Save failed
+          {[
+            {
+              label: pinnedTabs.includes(tabMenu.fileId) ? "Unpin tab" : "Pin tab",
+              action: () =>
+                setPinnedTabs((previous) =>
+                  previous.includes(tabMenu.fileId)
+                    ? previous.filter((id) => id !== tabMenu.fileId)
+                    : [...previous, tabMenu.fileId],
+                ),
+            },
+            {
+              label: "Close",
+              action: () => closeFileFromEditor(tabMenu.fileId),
+            },
+            {
+              label: "Close others",
+              action: () => closeOtherFilesFromEditor(tabMenu.fileId),
+            },
+            { label: "Close all", action: closeAllFilesFromEditor },
+            {
+              label: "Copy path",
+              action: () => {
+                const file = openFiles.find((item) => item.id === tabMenu.fileId);
+                if (!file) return;
+                void copyExplorerPath(file.path, false);
+              },
+            },
+            {
+              label: "Copy relative path",
+              action: () => {
+                const file = openFiles.find((item) => item.id === tabMenu.fileId);
+                if (file) void copyExplorerPath(file.path, true);
+              },
+            },
+            {
+              label: "Rename",
+              action: () => {
+                const file = openFiles.find((item) => item.id === tabMenu.fileId);
+                if (file) {
+                  setRenamingFileId(file.id);
+                  setRenameValue(file.name);
+                  setSelectedFolder(file.path.split("/").slice(0, -1).join("/"));
+                  setIsFileTreeOpen(true);
+                }
+              },
+            },
+            {
+              label: "Duplicate",
+              action: () => {
+                const file = openFiles.find((item) => item.id === tabMenu.fileId);
+                if (!file) return;
+                const parent = file.path.split("/").slice(0, -1).join("/");
+                void pasteWorkspaceItem(parent, {
+                  type: "file",
+                  path: file.path,
+                  operation: "copy",
+                });
+              },
+            },
+          ].map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                item.action();
+                setTabMenu(null);
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
       )}
-      {projectLiveRegion}
+      {isSettingsOpen && (
+        <Modal title="Editor settings" onClose={() => setIsSettingsOpen(false)}>
+          <div className="ide-settings-list">
+            <label>
+              <span>Editor font size <strong>{editorSettings.fontSize}px</strong></span>
+              <input
+                type="range"
+                min="10"
+                max="20"
+                value={editorSettings.fontSize}
+                onChange={(event) =>
+                  setEditorSettings((settings) => ({ ...settings, fontSize: Number(event.target.value) }))
+                }
+              />
+            </label>
+            <label>
+              <span>Line height <strong>{editorSettings.lineHeight}px</strong></span>
+              <input
+                type="range"
+                min="16"
+                max="32"
+                step="2"
+                value={editorSettings.lineHeight}
+                onChange={(event) =>
+                  setEditorSettings((settings) => ({ ...settings, lineHeight: Number(event.target.value) }))
+                }
+              />
+            </label>
+            <label>
+              <span>Code font</span>
+              <select
+                value={editorSettings.fontFamily}
+                onChange={(event) =>
+                  setEditorSettings((settings) => ({ ...settings, fontFamily: event.target.value }))
+                }
+              >
+                <option>JetBrains Mono</option>
+                <option>Consolas</option>
+                <option>monospace</option>
+              </select>
+            </label>
+            <label>
+              <span>Tab size</span>
+              <select
+                value={editorSettings.tabSize}
+                onChange={(event) =>
+                  setEditorSettings((settings) => ({ ...settings, tabSize: Number(event.target.value) }))
+                }
+              >
+                {[2, 4, 8].map((size) => <option key={size} value={size}>{size} spaces</option>)}
+              </select>
+            </label>
+            <div className="ide-setting-switch"><span>Word wrap</span><Switch checked={editorSettings.wordWrap} onChange={(wordWrap) => setEditorSettings((settings) => ({ ...settings, wordWrap }))} label="Word wrap" /></div>
+            <div className="ide-setting-switch"><span>Minimap preview</span><Switch checked={editorSettings.minimap} onChange={(minimap) => setEditorSettings((settings) => ({ ...settings, minimap }))} label="Minimap preview" /></div>
+            <div className="ide-setting-switch"><span>Compact density</span><Switch checked={editorSettings.density === "compact"} onChange={(compact) => setEditorSettings((settings) => ({ ...settings, density: compact ? "compact" : "comfortable" }))} label="Compact density" /></div>
+            <Button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent("devpulse:open-shortcuts"))}
+              className="justify-self-start"
+            >
+              View keyboard shortcuts{" "}
+              <Kbd>{shortcutHint("shortcuts-dialog")}</Kbd>
+            </Button>
+          </div>
+        </Modal>
+      )}
+      {isNotificationCenterOpen && (
+        <Modal title="Notifications" onClose={() => setIsNotificationCenterOpen(false)}>
+          <div className="ide-notification-list">
+            {toasts.length === 0 ? (
+              <p>No new notifications. Workspace status is clear.</p>
+            ) : (
+              toasts.map((toast) => (
+                <article key={toast.id}>
+                  <div>
+                    <strong>{toast.title}</strong>
+                    {toast.description && <p>{toast.description}</p>}
+                  </div>
+                  <IconButton
+                    label={`Dismiss ${toast.title}`}
+                    onClick={() => removeToast(toast.id)}
+                  >
+                    <X aria-hidden="true" />
+                  </IconButton>
+                </article>
+              ))
+            )}
+          </div>
+        </Modal>
+      )}
+      {isClosePromptOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ide-overlay p-4"
+          role="presentation"
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="close-folder-title"
+            className="w-full max-w-md space-y-4 rounded-2xl border border-ide-modal-border bg-ide-tab-inactive p-5 shadow-[0_25px_50px_-12px_color-mix(in_srgb,var(--ide-color-shadow-strong)_40%,transparent)]"
+          >
+            <div>
+              <h2
+                id="close-folder-title"
+                className="text-base font-bold text-ide-text-strong"
+              >
+                Unsaved changes
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-ide-text-body">
+                {dirtyFiles.length} file{dirtyFiles.length === 1 ? "" : "s"} in{" "}
+                {loadedProjectName} have unsaved changes. Save them to the
+                original files before closing?
+              </p>
+            </div>
+            {saveError && (
+              <p className="rounded-lg border border-ide-border-danger bg-ide-surface-danger p-2 text-xs text-ide-danger">
+                Your work could not be written to the selected folder. Keep
+                editing, grant folder access, or save a copy.
+              </p>
+            )}
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => setIsClosePromptOpen(false)}
+                className="rounded-lg border border-ide-modal-border px-3 py-2 text-xs text-ide-text-strong hover:bg-ide-hover disabled:opacity-50"
+              >
+                Keep editing
+              </button>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => void closeProjectNow(true)}
+                className="rounded-lg border border-ide-danger/40 px-3 py-2 text-xs text-[var(--ide-color-danger-readable)] hover:bg-ide-danger/10 disabled:opacity-80"
+              >
+                Discard Changes
+              </button>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => void closeProjectNow(false)}
+                className="rounded-lg bg-ide-accent px-3 py-2 text-xs font-semibold text-ide-accent-fg disabled:opacity-50"
+              >
+                {isSaving ? "Saving..." : "Save Changes"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+      {isChangesOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ide-overlay p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="editor-changes-title"
+            className="flex max-h-[85vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-ide-modal-border bg-ide-tab-inactive shadow-[0_25px_50px_-12px_color-mix(in_srgb,var(--ide-color-shadow-strong)_40%,transparent)]"
+          >
+            <div className="flex items-center justify-between border-b border-ide-border-control p-4">
+              <div>
+                <h2
+                  id="editor-changes-title"
+                  className="text-sm font-bold text-ide-text-strong"
+                >
+                  Changes
+                </h2>
+                <p className="mt-1 text-[11px] text-ide-text-tertiary">
+                  Working copy compared with the last saved version
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close changes"
+                onClick={() => setIsChangesOpen(false)}
+                className="rounded p-1 text-ide-text-tertiary hover:bg-ide-hover hover:text-ide-text-strong"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3 overflow-y-auto p-4">
+              {dirtyFiles.map((file) => (
+                <details
+                  key={file.id}
+                  open={dirtyFiles.length === 1}
+                  className="overflow-hidden rounded-xl border border-ide-border-control bg-ide-workbench-bg"
+                >
+                  <summary className="cursor-pointer px-3 py-2 text-xs font-mono text-ide-accent">
+                    {file.path}
+                  </summary>
+                  <div className="grid min-w-0 gap-px border-t border-ide-border-control bg-ide-border-control md:grid-cols-2">
+                    <div className="min-w-0 bg-ide-workspace-surface">
+                      <div className="border-b border-ide-border-control px-3 py-1.5 text-[10px] uppercase tracking-wide text-ide-danger">
+                        Saved
+                      </div>
+                      <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words p-3 text-[11px] leading-5 text-ide-text-danger-soft">
+                        {savedFileContents[file.id] || ""}
+                      </pre>
+                    </div>
+                    <div className="min-w-0 bg-ide-workspace-surface">
+                      <div className="border-b border-ide-border-control px-3 py-1.5 text-[10px] uppercase tracking-wide text-ide-success">
+                        Current
+                      </div>
+                      <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words p-3 text-[11px] leading-5 text-ide-success">
+                        {fileContents[file.id] || ""}
+                      </pre>
+                    </div>
+                  </div>
+                </details>
+              ))}
+            </div>
+            <div className="flex justify-end border-t border-ide-border-control p-3">
+              <button
+                type="button"
+                onClick={() => setIsChangesOpen(false)}
+                className="rounded-lg border border-ide-modal-border px-3 py-2 text-xs text-ide-text-strong hover:bg-ide-hover"
+              >
+                Done
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 };
