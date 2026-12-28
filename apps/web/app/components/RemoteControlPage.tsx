@@ -114,7 +114,7 @@ export const RemoteControlPage: React.FC = () => {
       unsubscribeTypingStop?.();
       if (typingTimeoutRef.current !== null) window.clearTimeout(typingTimeoutRef.current);
     };
-  }, []);
+  }, [updateRemoteCode]);
 
   useEffect(() => {
     if (!sessionStartedAt) return;
