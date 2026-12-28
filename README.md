@@ -380,11 +380,8 @@ This is the honest part of the project: several parts are still incomplete or si
 ```bash
 corepack enable
 pnpm install
-copy .env.example .env
-docker compose up -d postgres redis minio
-pnpm migrate
-pnpm seed
-pnpm dev
+pnpm run bootstrap
+node scripts/dev-start.mjs
 ```
 
 ### Main local endpoints
