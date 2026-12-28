@@ -109,7 +109,7 @@ const notifications: NotificationItem[] = [
   },
 ];
 
-export const AppShell: React.FC<{ children: React.ReactNode }> = ({
+export const AppShell: React.FC<{ children: React.ReactNode; minimal?: boolean }> = ({
   children,
 }) => {
   const {
