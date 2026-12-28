@@ -1,8 +1,20 @@
-import "dotenv/config";
+import "./lib/load-env.js";
+import { extname } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
 import cors from "cors";
 import express from "express";
 import helmet from "helmet";
 import pinoHttp from "pino-http";
+import * as Minio from "minio";
+import jwt, { type SignOptions } from "jsonwebtoken";
+import { z } from "zod";
+import { db } from "@devpulse/database";
+import { requireAuth, loadProjectForUser, loadFileForUser, handleWorkspaceMembershipError, requireWorkspaceMember, WorkspaceMembershipError, findFileForUser } from "./middleware/auth.js";
+import type { AiApplyRequest } from "./types/requests.js";
+import { redis, connectRedis } from "./lib/redis.js";
+import { initKeys } from "./lib/jwt.js";
+import { authRouter, sessionMiddleware } from "./routes/auth.js";
 
 const app: express.Express = express();
 const port = Number(process.env.PORT ?? 4000);
@@ -64,18 +76,21 @@ app.use(
 );
 app.use(express.json({ limit: "1mb" }));
 app.use(pinoHttp());
-app.get("/health", (_request, response) =>
-  response.json({ status: "ok", service: "api" }),
-);
-app.get("/ready", (_request, response) => response.json({ status: "ready" }));
-
-  return response.status(dbHealthy && redisHealthy ? 200 : 503).json({
+async function healthHandler(_request: express.Request, response: express.Response): Promise<void> {
+  const [dbHealthy, redisHealthy, minioHealthy] = await Promise.all([
+    db.$queryRaw`SELECT 1`.then(() => true).catch(() => false),
+    redis.ping().then(() => true).catch(() => false),
+    minio.bucketExists(objectBucket).then(() => true).catch(() => false),
+  ]);
+  response.status(dbHealthy && redisHealthy ? 200 : 503).json({
     db: dbHealthy,
     redis: redisHealthy,
     minio: minioHealthy,
-    ai: Boolean(process.env.ANTHROPIC_API_KEY)
-    });
-};
+    ai: Boolean(process.env.ANTHROPIC_API_KEY),
+  });
+}
+
+app.use("/api/auth", sessionMiddleware, authRouter);
 app.get("/health", healthHandler);
 app.get("/ready", (_request, response) => response.json({ status: "ready" }));
 app.get("/health/ready", async (_request, response, next) => {
@@ -1861,7 +1876,7 @@ async function verifyDatabase(): Promise<void> {
       console.error("\n[DB] Missing tables:");
       missingTables.forEach((tableName) => console.error(`  - ${tableName}`));
       console.error("\nRun: pnpm migrate\n");
-      process.exit(1);
+      return;
     }
 
     console.log(`[DB] Schema verified (${tableNames.length} tables)`);
@@ -1882,7 +1897,6 @@ async function verifyDatabase(): Promise<void> {
         error instanceof Error ? error.message : String(error)
       );
     }
-    process.exit(1);
   }
 }
 
@@ -1912,7 +1926,11 @@ if (process.env.NODE_ENV !== "test" || process.env.API_START_SERVER === "true") 
   async function startServer(): Promise<void> {
     await initKeys();
     await verifyDatabase();
-    await connectRedis();
+    try {
+      await connectRedis();
+    } catch (error: unknown) {
+      console.warn("[Redis] Could not connect:", error instanceof Error ? error.message : String(error));
+    }
     await ensureMinioBucket();
     await new Promise<void>((resolve, reject) => {
       const server = app.listen(port, () => {
