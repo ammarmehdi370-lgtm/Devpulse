@@ -554,7 +554,32 @@ const removeDirectoryFromDirectory = async (
   return true;
 };
 
-export const EditorWorkbench: React.FC = () => {
+export interface EditorWorkbenchProps {
+  projectId?: string | null;
+}
+
+export function isBinaryFile(file: File): boolean {
+  const mime = file.type.toLowerCase();
+  if (mime.startsWith("image/") || mime.startsWith("audio/") || mime.startsWith("video/") || mime.includes("zip") || mime === "application/pdf") {
+    return true;
+  }
+  const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+  return ["png","jpg","jpeg","gif","webp","ico","bmp","zip","gz","tar","7z","rar","pdf","mp3","wav","mp4","mov","exe","dll","bin"].includes(extension);
+}
+
+export async function hasBinaryContent(file: File): Promise<boolean> {
+  const buffer = await file.slice(0, 4096).arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  if (!bytes.length) return false;
+  let nonPrintable = 0;
+  for (const byte of bytes) {
+    if (byte === 0) return true;
+    if (byte < 7 || (byte > 13 && byte < 32)) nonPrintable++;
+  }
+  return nonPrintable / bytes.length > 0.1;
+}
+
+export const EditorWorkbench: React.FC<EditorWorkbenchProps> = () => {
   const {
     theme,
     availableThemes,

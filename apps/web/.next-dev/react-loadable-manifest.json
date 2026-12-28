@@ -1,1 +1,308 @@
-{}
+{
+  "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\chunk-3WWIVTCY.js -> fs/promises": {
+    "id": "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\chunk-3WWIVTCY.js -> fs/promises",
+    "files": [
+      "static/chunks/_1dd2.js"
+    ]
+  },
+  "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\chunk-VBDAOXYI.js -> util": {
+    "id": "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\chunk-VBDAOXYI.js -> util",
+    "files": [
+      "static/chunks/_a01e.js"
+    ]
+  },
+  "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\chunk-VBDAOXYI.js -> zlib": {
+    "id": "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\chunk-VBDAOXYI.js -> zlib",
+    "files": [
+      "static/chunks/_f437.js"
+    ]
+  },
+  "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\index.js -> ./fs/nodefs.js": {
+    "id": "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\index.js -> ./fs/nodefs.js",
+    "files": [
+      "static/chunks/_app-pages-browser_node_modules_pnpm_electric-sql_pglite_0_3_16_node_modules_electric-sql_pgl-23aee7.js"
+    ]
+  },
+  "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\index.js -> ./fs/opfs-ahp.js": {
+    "id": "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\index.js -> ./fs/opfs-ahp.js",
+    "files": [
+      "static/chunks/_app-pages-browser_node_modules_pnpm_electric-sql_pglite_0_3_16_node_modules_electric-sql_pgl-e71960.js"
+    ]
+  },
+  "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\index.js -> fs": {
+    "id": "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\index.js -> fs",
+    "files": [
+      "static/chunks/_f08c.js"
+    ]
+  },
+  "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\index.js -> module": {
+    "id": "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\index.js -> module",
+    "files": [
+      "static/chunks/_40e4.js"
+    ]
+  },
+  "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\index.js -> stream": {
+    "id": "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\index.js -> stream",
+    "files": [
+      "static/chunks/_3e03.js"
+    ]
+  },
+  "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\index.js -> stream/promises": {
+    "id": "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\index.js -> stream/promises",
+    "files": [
+      "static/chunks/_27ea.js"
+    ]
+  },
+  "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\index.js -> zlib": {
+    "id": "..\\..\\node_modules\\.pnpm\\@electric-sql+pglite@0.3.16\\node_modules\\@electric-sql\\pglite\\dist\\index.js -> zlib",
+    "files": [
+      "static/chunks/_f437.js"
+    ]
+  },
+  "app\\components\\ActivityPage.tsx -> ./ActivityDetailDialog": {
+    "id": "app\\components\\ActivityPage.tsx -> ./ActivityDetailDialog",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_ActivityDetailDialog_tsx.js"
+    ]
+  },
+  "app\\components\\ApiSandboxPage.tsx -> ./ApiSnapshotDrawer": {
+    "id": "app\\components\\ApiSandboxPage.tsx -> ./ApiSnapshotDrawer",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_ApiSnapshotDrawer_tsx.js"
+    ]
+  },
+  "app\\components\\AppShell.tsx -> ./GlobalHuddleBar": {
+    "id": "app\\components\\AppShell.tsx -> ./GlobalHuddleBar",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_GlobalHuddleBar_tsx.js"
+    ]
+  },
+  "app\\components\\CloudCoreDashboard.tsx -> ./CloudCoreAllocationDialog": {
+    "id": "app\\components\\CloudCoreDashboard.tsx -> ./CloudCoreAllocationDialog",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_CloudCoreAllocationDialog_tsx.js"
+    ]
+  },
+  "app\\components\\EditorWorkbench.tsx -> @monaco-editor/react": {
+    "id": "app\\components\\EditorWorkbench.tsx -> @monaco-editor/react",
+    "files": [
+      "static/chunks/_app-pages-browser_node_modules_pnpm_monaco-editor_react_4_7_0_monaco-editor_0_56_0_react-dom-b7422c.js"
+    ]
+  },
+  "app\\components\\RepositoriesPage.tsx -> ./RepositoryCreateDialog": {
+    "id": "app\\components\\RepositoriesPage.tsx -> ./RepositoryCreateDialog",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_RepositoryCreateDialog_tsx.js"
+    ]
+  },
+  "app\\components\\TeamChatPage.tsx -> ./HuddlePanel": {
+    "id": "app\\components\\TeamChatPage.tsx -> ./HuddlePanel",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_HuddlePanel_tsx.js"
+    ]
+  },
+  "app\\components\\ThemeMenu.tsx -> ../context/themeLibrary": {
+    "id": "app\\components\\ThemeMenu.tsx -> ../context/themeLibrary",
+    "files": [
+      "static/chunks/_app-pages-browser_app_context_themeLibrary_ts.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/ActivityPage": {
+    "id": "app\\page.tsx -> ./components/ActivityPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_ActivityPage_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/ApiSandboxPage": {
+    "id": "app\\page.tsx -> ./components/ApiSandboxPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_ApiSandboxPage_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/CloudCoreDashboard": {
+    "id": "app\\page.tsx -> ./components/CloudCoreDashboard",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_CloudCoreDashboard_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/CommandPalette": {
+    "id": "app\\page.tsx -> ./components/CommandPalette",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_CommandPalette_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/CustomPlanPage": {
+    "id": "app\\page.tsx -> ./components/CustomPlanPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_CustomPlanPage_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/DeploymentsPage": {
+    "id": "app\\page.tsx -> ./components/DeploymentsPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_DeploymentsPage_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/EditorWorkbench": {
+    "id": "app\\page.tsx -> ./components/EditorWorkbench",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_EditorWorkbench_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/FullScreenAiPage": {
+    "id": "app\\page.tsx -> ./components/FullScreenAiPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_FullScreenAiPage_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/LoginPage": {
+    "id": "app\\page.tsx -> ./components/LoginPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_LoginPage_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/PaymentMethodsPage": {
+    "id": "app\\page.tsx -> ./components/PaymentMethodsPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_PaymentMethodsPage_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/PricingPage": {
+    "id": "app\\page.tsx -> ./components/PricingPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_PricingPage_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/RemoteControlPage": {
+    "id": "app\\page.tsx -> ./components/RemoteControlPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_RemoteControlPage_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/RepositoriesPage": {
+    "id": "app\\page.tsx -> ./components/RepositoriesPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_RepositoriesPage_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/ShortcutsDialog": {
+    "id": "app\\page.tsx -> ./components/ShortcutsDialog",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_ShortcutsDialog_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/SiteSettingsPage": {
+    "id": "app\\page.tsx -> ./components/SiteSettingsPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_SiteSettingsPage_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/TeamChatPage": {
+    "id": "app\\page.tsx -> ./components/TeamChatPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_TeamChatPage_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/ThemePalettePage": {
+    "id": "app\\page.tsx -> ./components/ThemePalettePage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_ThemePalettePage_tsx.js"
+    ]
+  },
+  "app\\page.tsx -> ./components/WorkspacesPage": {
+    "id": "app\\page.tsx -> ./components/WorkspacesPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_WorkspacesPage_tsx.js"
+    ]
+  },
+  "app\\pagePrefetch.ts -> ./components/ActivityPage": {
+    "id": "app\\pagePrefetch.ts -> ./components/ActivityPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_ActivityPage_tsx.js"
+    ]
+  },
+  "app\\pagePrefetch.ts -> ./components/ApiSandboxPage": {
+    "id": "app\\pagePrefetch.ts -> ./components/ApiSandboxPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_ApiSandboxPage_tsx.js"
+    ]
+  },
+  "app\\pagePrefetch.ts -> ./components/CloudCoreDashboard": {
+    "id": "app\\pagePrefetch.ts -> ./components/CloudCoreDashboard",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_CloudCoreDashboard_tsx.js"
+    ]
+  },
+  "app\\pagePrefetch.ts -> ./components/CustomPlanPage": {
+    "id": "app\\pagePrefetch.ts -> ./components/CustomPlanPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_CustomPlanPage_tsx.js"
+    ]
+  },
+  "app\\pagePrefetch.ts -> ./components/DeploymentsPage": {
+    "id": "app\\pagePrefetch.ts -> ./components/DeploymentsPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_DeploymentsPage_tsx.js"
+    ]
+  },
+  "app\\pagePrefetch.ts -> ./components/EditorWorkbench": {
+    "id": "app\\pagePrefetch.ts -> ./components/EditorWorkbench",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_EditorWorkbench_tsx.js"
+    ]
+  },
+  "app\\pagePrefetch.ts -> ./components/FullScreenAiPage": {
+    "id": "app\\pagePrefetch.ts -> ./components/FullScreenAiPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_FullScreenAiPage_tsx.js"
+    ]
+  },
+  "app\\pagePrefetch.ts -> ./components/LoginPage": {
+    "id": "app\\pagePrefetch.ts -> ./components/LoginPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_LoginPage_tsx.js"
+    ]
+  },
+  "app\\pagePrefetch.ts -> ./components/PaymentMethodsPage": {
+    "id": "app\\pagePrefetch.ts -> ./components/PaymentMethodsPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_PaymentMethodsPage_tsx.js"
+    ]
+  },
+  "app\\pagePrefetch.ts -> ./components/PricingPage": {
+    "id": "app\\pagePrefetch.ts -> ./components/PricingPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_PricingPage_tsx.js"
+    ]
+  },
+  "app\\pagePrefetch.ts -> ./components/RepositoriesPage": {
+    "id": "app\\pagePrefetch.ts -> ./components/RepositoriesPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_RepositoriesPage_tsx.js"
+    ]
+  },
+  "app\\pagePrefetch.ts -> ./components/SiteSettingsPage": {
+    "id": "app\\pagePrefetch.ts -> ./components/SiteSettingsPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_SiteSettingsPage_tsx.js"
+    ]
+  },
+  "app\\pagePrefetch.ts -> ./components/TeamChatPage": {
+    "id": "app\\pagePrefetch.ts -> ./components/TeamChatPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_TeamChatPage_tsx.js"
+    ]
+  },
+  "app\\pagePrefetch.ts -> ./components/ThemePalettePage": {
+    "id": "app\\pagePrefetch.ts -> ./components/ThemePalettePage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_ThemePalettePage_tsx.js"
+    ]
+  },
+  "app\\pagePrefetch.ts -> ./components/WorkspacesPage": {
+    "id": "app\\pagePrefetch.ts -> ./components/WorkspacesPage",
+    "files": [
+      "static/chunks/_app-pages-browser_app_components_WorkspacesPage_tsx.js"
+    ]
+  }
+}
