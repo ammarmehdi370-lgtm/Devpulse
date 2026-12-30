@@ -30,9 +30,9 @@ declare namespace __next_route_internal_types__ {
 
   type StaticRoutes = 
     | `/`
+    | `/editor`
     | `/auth/callback`
     | `/auth/verify`
-    | `/editor`
     | `/login`
   type DynamicRoutes<T extends string = string> = never
 
