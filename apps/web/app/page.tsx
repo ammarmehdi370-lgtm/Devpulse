@@ -9,7 +9,6 @@ import { ModalHost } from "./components/FriendlyHelpers";
 import { AppPageSkeleton } from "./components/SkeletonLoaders";
 import { prefetchLikelyNextPages } from "./pagePrefetch";
 import { isTypingTarget, matchesShortcut, SHORTCUTS } from "./editor/shortcuts";
-import type { PageType } from "./context/AppContext";
 
 const PanelLoading = () => (
   <div
@@ -126,14 +125,6 @@ const FullScreenAiPage = dynamic(
     ),
   { ssr: false, loading: () => <AppPageSkeleton variant="dashboard" /> },
 );
-const RemoteControlPage = dynamic(
-  () =>
-    import("./components/RemoteControlPage").then(
-      (module) => module.RemoteControlPage,
-    ),
-  { ssr: false, loading: () => <AppPageSkeleton variant="dashboard" /> },
-);
-
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
   { hasError: boolean }
@@ -413,7 +404,7 @@ function MainAppContent() {
   );
 }
 
-function UnavailablePage({ page }: { page: PageType }) {
+export default function HomePage() {
   return (
     <AppProvider>
       <HuddleProvider>
@@ -421,97 +412,6 @@ function UnavailablePage({ page }: { page: PageType }) {
           <MainAppContent />
           <ModalHost />
         </AppErrorBoundary>
-      </HuddleProvider>
-    </AppProvider>
-  );
-}
-
-const PAGE_COMPONENTS: Record<
-  Exclude<PageType, "login" | "theme" | "editor">,
-  React.ReactNode
-> = {
-  repositories: <RepositoriesPage />,
-  workspaces: <WorkspacesPage />,
-  deployments: <DeploymentsPage />,
-  chat: <TeamChatPage />,
-  "remote-control": <RemoteControlPage />,
-  "ai-studio": <FullScreenAiPage />,
-  pricing: <PricingPage />,
-  activity: <ActivityPage />,
-  settings: <ThemePalettePage />,
-  "payment-methods": <UnavailablePage page="payment-methods" />,
-  "custom-plan": <UnavailablePage page="custom-plan" />,
-  "cloud-core": <UnavailablePage page="cloud-core" />,
-  "api-sandbox": <UnavailablePage page="api-sandbox" />,
-};
-
-function AppContent() {
-  const { page, isDataLoading } = useApp();
-  const pageOwnsLoadingState =
-    page === "repositories" ||
-    page === "workspaces" ||
-    page === "deployments" ||
-    page === "chat";
-
-  let content: React.ReactNode;
-  if (isDataLoading && !pageOwnsLoadingState) {
-    const loadingView = (
-      <main className="min-h-[60vh] p-6 sm:p-8" aria-busy="true">
-        <AppPageSkeleton variant="dashboard" />
-      </main>
-    );
-    content =
-      page === "login" || page === "theme" ? (
-        loadingView
-      ) : (
-        <AppShell minimal={page === "editor" || page === "ai-studio"}>
-          {loadingView}
-        </AppShell>
-      );
-  } else if (page === "login") {
-    content = <LoginPage />;
-  } else if (page === "theme") {
-    content = <ThemePalettePage />;
-  } else if (page === "editor") {
-    content = (
-      <AppShell minimal>
-        <EditorWorkbench />
-      </AppShell>
-    );
-  } else if (page === "ai-studio") {
-    content = (
-      <AppShell minimal>
-        <FullScreenAiPage />
-      </AppShell>
-    );
-  } else {
-    const currentPage = PAGE_COMPONENTS[page];
-    content = (
-      <AppShell>
-        {currentPage ?? (
-          <div className="flex h-full items-center justify-center text-[var(--muted)]">
-            <p>Page not found: {page}</p>
-          </div>
-        )}
-      </AppShell>
-    );
-  }
-
-  return (
-    <>
-      <div key={page} className="page-transition">
-        {content}
-      </div>
-    </>
-  );
-}
-
-export default function HomePage() {
-  return (
-    <AppProvider>
-      <HuddleProvider>
-        <AppContent />
-        <CommandPalette />
       </HuddleProvider>
     </AppProvider>
   );
