@@ -117,6 +117,8 @@
   --ide-color-login-divider: #0f4256;
   --ide-color-login-accent-hover: #9adad3;
   --ide-color-login-error: #ef9a9a;
+  --ide-color-google-button-bg: #f8f9fa;
+  --ide-color-google-button-fg: #202124;
   --ide-color-repository-toolbar: #011e29;
   --ide-color-repository-border: #0f4256;
   --ide-color-repository-focus: #80cbc4;

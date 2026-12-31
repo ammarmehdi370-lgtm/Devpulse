@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from "react";
 import { saveEditorPreview } from "../services/editorMocks";
+import authService from "../services/authService";
 import {
   BUILT_IN_THEME_IDS,
   DEFAULT_THEME,
@@ -648,7 +649,7 @@ const getStoredMatchSystemTheme = () => {
 };
 
 const readStoredPage = (): PageType => {
-  if (typeof window === "undefined") return "api-sandbox";
+  if (typeof window === "undefined") return "workspaces";
   try {
     const stored = window.localStorage.getItem(PAGE_STORAGE_KEY);
     const validPages: readonly PageType[] = [
@@ -675,17 +676,17 @@ const readStoredPage = (): PageType => {
   } catch (error) {
     console.error("Unable to restore the selected page.", error);
   }
-  return "api-sandbox";
+  return "workspaces";
 };
 
 const getDefaultUser = (): UserProfile => ({
   name: "Alex",
-  email: "alex@devpulse.dev",
-  handle: "alex",
-  role: "Staff Platform Engineer",
+  email: "dev-github@localhost.dev",
+  handle: "dev-github",
+  role: "Developer",
   avatar:
     "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&h=100&fit=crop&crop=faces",
-  isAuthenticated: true,
+  isAuthenticated: false,
 });
 
 const readStoredUser = (): UserProfile => {
@@ -696,8 +697,24 @@ const readStoredUser = (): UserProfile => {
       return { ...defaultUser, isAuthenticated: false };
     }
     const stored = window.localStorage.getItem(USER_STORAGE_KEY);
-    if (stored) return JSON.parse(stored) as UserProfile;
-  } catch {}
+    if (stored) {
+      const parsed: unknown = JSON.parse(stored);
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        "isAuthenticated" in parsed &&
+        parsed.isAuthenticated === true &&
+        "email" in parsed &&
+        typeof parsed.email === "string" &&
+        "name" in parsed &&
+        typeof parsed.name === "string"
+      ) {
+        return { ...defaultUser, ...(parsed as Partial<UserProfile>) };
+      }
+    }
+  } catch (error) {
+    console.error("Unable to restore the signed-in user.", error);
+  }
   return defaultUser;
 };
 
@@ -1039,6 +1056,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     setPageState(resolvedPage);
     try {
       window.localStorage.setItem(PAGE_STORAGE_KEY, resolvedPage);
+      if (
+        user.isAuthenticated &&
+        resolvedPage !== "login" &&
+        resolvedPage !== "theme"
+      ) {
+        window.localStorage.setItem("devpulse_last_authenticated_page", resolvedPage);
+      }
     } catch {}
   };
 
@@ -1130,8 +1154,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   const TOTAL_TOUR_STEPS = 3;
 
   useEffect(() => {
-    setPageState(readStoredPage());
-    setUser(readStoredUser());
+    const restoredUser = readStoredUser();
+    const storedPage = readStoredPage();
+    setUser(restoredUser);
+    if (!restoredUser.isAuthenticated) {
+      setPageState("login");
+    } else if (storedPage === "login") {
+      try {
+        const lastPage = window.localStorage.getItem(
+          "devpulse_last_authenticated_page",
+        );
+        const validPages: readonly PageType[] = [
+          "theme",
+          "repositories",
+          "workspaces",
+          "activity",
+          "deployments",
+          "chat",
+          "editor",
+          "ai-studio",
+          "pricing",
+          "custom-plan",
+          "cloud-core",
+          "api-sandbox",
+          "settings",
+          "payment-methods",
+        ];
+        setPageState(validPages.find((candidate) => candidate === lastPage) ?? "workspaces");
+      } catch (error) {
+        console.error("Unable to restore the previous workspace page.", error);
+        setPageState("workspaces");
+      }
+    } else {
+      setPageState(storedPage);
+    }
     setImportedThemes(getStoredImportedThemes());
     getStoredColorMode();
     getStoredMatchSystemTheme();
@@ -1346,36 +1402,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     if (theme.id === themeId) setTheme(DEFAULT_THEME);
   };
 
-  useEffect(() => {
-    void fetch(`${API_BASE}/v1/me`, { credentials: "include" })
-      .then(async (response) =>
-        response.ok
-          ? (response.json() as Promise<{
-              email: string;
-              name?: string;
-              avatarUrl?: string;
-            }>)
-          : null,
-      )
-      .then((currentUser) => {
-        if (!currentUser) return;
-        setUser((previous) => ({
-          ...previous,
-          email: currentUser.email,
-          name: currentUser.name || "Devpulse User",
-          avatar: currentUser.avatarUrl || previous.avatar,
-          isAuthenticated: true,
-        }));
-        if (readStoredPage() === "login") {
-          setPage(hasCompletedThemeSelection() ? "workspaces" : "theme");
-        }
-      })
-      .catch(() => undefined);
-  }, []);
-
   const login = (email?: string, name?: string) => {
+    let profile = user;
+    try {
+      const stored = window.localStorage.getItem(USER_STORAGE_KEY);
+      if (stored) {
+        const parsed: unknown = JSON.parse(stored);
+        if (
+          typeof parsed === "object" &&
+          parsed !== null &&
+          "email" in parsed &&
+          typeof parsed.email === "string" &&
+          "name" in parsed &&
+          typeof parsed.name === "string"
+        ) {
+          profile = { ...user, ...(parsed as Partial<UserProfile>) };
+        }
+      }
+    } catch (error) {
+      console.error("Unable to restore the mock profile before sign-in.", error);
+    }
     const updatedUser: UserProfile = {
-      ...user,
+      ...profile,
       email: email || "alex@devpulse.dev",
       name: name || "Alex",
       isAuthenticated: true,
@@ -1392,14 +1440,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   const logout = () => {
-    void fetch(`${API_BASE}/v1/auth/logout`, {
-      method: "POST",
-      credentials: "include",
-    }).catch((error: unknown) => {
-      console.error(
-        "Unable to notify the authentication service of sign-out.",
-        error,
-      );
+    void authService.signOut().catch((error: unknown) => {
+      console.error("Unable to clear the mock authentication session.", error);
     });
     const loggedOutUser: UserProfile = { ...user, isAuthenticated: false };
     setUser(loggedOutUser);
